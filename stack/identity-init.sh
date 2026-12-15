@@ -62,7 +62,7 @@ if [[ "$existing" == "[]" ]]; then
     {clientId:$id,name:"ChatGPT — Clockify",enabled:true,protocol:"openid-connect",publicClient:true,
      standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,
      fullScopeAllowed:false,consentRequired:true,redirectUris:[$redirect],webOrigins:[],
-     defaultClientScopes:["basic","clockify:invoke"],optionalClientScopes:[],
+     defaultClientScopes:["basic","clockify:invoke"],optionalClientScopes:["offline_access"],
      attributes:{"pkce.code.challenge.method":"S256","hnet-managed-profile":"clockify-chatgpt"},
      protocolMappers:[audience($resource),audience("gateway-resource"),
        {name:"gateway-subject",protocol:"openid-connect",protocolMapper:"oidc-sub-mapper",
@@ -108,16 +108,23 @@ defaults="$(admin "$realm/clients/$public_id/default-client-scopes")"
 while IFS= read -r scope_id; do
   admin -X DELETE "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
 done < <(jq -r '.[]|select(.name!="basic" and .name!="clockify:invoke")|.id' <<< "$defaults")
+# ChatGPT always requests "openid offline_access <scope>" so it can refresh the
+# 5-minute access token. Keycloak rejects the whole authorization request when
+# a requested scope is not assigned to the client, so offline_access must be the
+# one optional scope. Consent is still required; refresh tokens keep the same
+# Clockify audience and scope, and the gateway still introspects every request.
+offline_scope_id="$(jq -er '[.[]|select(.name=="offline_access")] | if length==1 then .[0].id else error("Expected one Keycloak offline_access scope") end' <<< "$available_scopes")"
 optional="$(admin "$realm/clients/$public_id/optional-client-scopes")"
 while IFS= read -r scope_id; do
   admin -X DELETE "$realm/clients/$public_id/optional-client-scopes/$scope_id" >/dev/null
-done < <(jq -r '.[]|.id' <<< "$optional")
+done < <(jq -r '.[]|select(.name!="offline_access")|.id' <<< "$optional")
+admin -X PUT "$realm/clients/$public_id/optional-client-scopes/$offline_scope_id" >/dev/null
 admin "$realm/clients/$public_id/default-client-scopes" |
   jq -e --arg basic "$basic_scope_id" 'map(.name) | sort == (if $basic=="" then ["clockify:invoke"] else ["basic","clockify:invoke"] end)' >/dev/null
-admin "$realm/clients/$public_id/optional-client-scopes" | jq -e 'length == 0' >/dev/null
+admin "$realm/clients/$public_id/optional-client-scopes" | jq -e 'map(.name) == ["offline_access"]' >/dev/null
 admin "$realm/clients/$public_id/protocol-mappers/models" | jq -e --arg resource "$resource" '
   (map(select(.protocolMapper=="oidc-audience-mapper")|.config["included.custom.audience"]) | sort)
     == ([$resource,"gateway-resource"] | sort)
   and any(.[]; .name=="gateway-subject" and .config["access.token.claim"]=="true" and .config["introspection.token.claim"]=="true" and .config["id.token.claim"]=="true")
 ' >/dev/null
-echo "Verified ChatGPT public client: Clockify scope, exact callback, consent, and S256."
+echo "Verified ChatGPT public client: Clockify scope, offline_access refresh, exact callback, consent, and S256."

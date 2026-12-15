@@ -32,6 +32,9 @@ jq -e --arg redirect "$redirect_uri" '
   (.token_endpoint_auth_method == "none") and
   (has("client_secret") | not)
 ' <<< "$registration_response" >/dev/null
+chatgpt_scope="$(jq -c '. + {scope: "openid offline_access clockify:invoke"}' <<< "$request")"
+curl -fsS --max-time 20 -H 'Content-Type: application/json' --data "$chatgpt_scope" "$transport_origin/oauth/register" |
+  jq -e '.scope == "clockify:invoke"' >/dev/null
 printf '[clockify-connect] automatic client registration contract passed\n'
 
 printf '[clockify-connect] verify scope, callback and management boundary\n'
