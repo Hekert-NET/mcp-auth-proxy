@@ -19,7 +19,7 @@ const server=https.createServer({key:fs.readFileSync(process.env.E2E_TLS_KEY),ce
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(18443,resolve);});
 let browser;
 try{
-  browser=await chromium.launch({headless:true});
+  browser=await chromium.launch({headless:true,args:['--host-resolver-rules=MAP chatgpt.com 127.0.0.1']});
   // Report only named stages and numeric status codes. Query strings, DOM text,
   // user input, cookies, tokens, and API keys must never be written to CI logs.
   function observeAccountFlow(page) {
@@ -121,6 +121,9 @@ try{
   assert.deepEqual(await api(b.page),{status:200,body:{connected:true}});
 
   // Local browser only. The real ChatGPT callback is intercepted and never contacted.
+  {
+  const consentContext=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block'});
+  const page=await consentContext.newPage();
   const callback='https://chatgpt.com/connector_platform_oauth_redirect';
   const issuer=origin+'/auth/realms/mcp';
   const registration=await page.request.post(origin+'/oauth/register',{data:{
@@ -138,6 +141,12 @@ try{
     code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
   let callbackHit;
   const callbackURL=new URL(callback);
+  // Observe the callback even if it is a redirect Playwright does not route.
+  // Chromium maps the callback host to loopback as defense in depth.
+  page.on('request', request=>{
+    const incoming=new URL(request.url());
+    if (incoming.origin===callbackURL.origin && incoming.pathname===callbackURL.pathname) callbackHit=incoming;
+  });
   await page.context().route(url=>url.origin===callbackURL.origin,async route=>{
     const incoming=new URL(route.request().url());
     if (incoming.pathname===callbackURL.pathname) {
@@ -171,8 +180,14 @@ try{
       await page.locator('#kc-login').click();
     }
     phase='consent';
-    await consent.click({timeout:15000});
-    await page.locator('#ci-callback').waitFor({timeout:15000});
+    const outgoing=page.waitForRequest(request=>{
+      const url=new URL(request.url());
+      return url.origin===callbackURL.origin && url.pathname===callbackURL.pathname;
+    },{timeout:15000}).catch(()=>null);
+    try { await consent.click({timeout:15000}); } catch (error) {
+      if (!callbackHit) throw error;
+    }
+    if (!callbackHit && !(await outgoing)) throw new Error();
     phase='callback';
     if (!callbackHit || callbackHit.searchParams.get('state')!==state ||
         callbackHit.searchParams.get('iss')!==issuer || !callbackHit.searchParams.get('code')) throw new Error();
@@ -210,6 +225,7 @@ try{
     throw new Error('Automatic Clockify browser flow failed at '+phase+'; location='+location+
       '; HTTP='+lastStatus+'; accept='+hasAccept+'; login='+hasPassword+'; alert='+hasAlert+
       '; OAuth='+callbackError);
+  }
   }
   await next.close();await b.ctx.close();
   console.log('Real registration, login, credential persistence, delete and user isolation passed.');
