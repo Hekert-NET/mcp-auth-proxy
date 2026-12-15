@@ -92,3 +92,54 @@ mod tests {
         assert_ne!(context("a", "bc", "d"), context("ab", "c", "d"));
     }
 }
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+
+    // Run only against the disposable test database and OpenBao instance from CI.
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL and OpenBao"]
+    async fn two_user_credential_isolation() {
+        let db_url=std::env::var("CI_TEST_DATABASE_URL").expect("test database required");
+        let bao_url=std::env::var("CI_TEST_BAO_URL").expect("test vault required");
+        let token=std::env::var("CI_TEST_BAO_TOKEN").expect("test vault token required");
+        let url=Url::parse(&bao_url).unwrap();
+        assert_eq!(url.host_str(),Some("127.0.0.1"));
+        assert!(db_url.contains("@127.0.0.1:"));
+        let db=PgPoolOptions::new().max_connections(2).connect(&db_url).await.unwrap();
+        let vault=Vault::new(db.clone(),Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).build().unwrap(),url,Zeroizing::new(token)).unwrap();
+        let issuer="https://test-issuer.invalid";
+        let a=b"fictional-alice-key";
+        let b=b"fictional-bob-key";
+        vault.put(issuer,"alice","clockify",a).await.unwrap();
+        vault.put(issuer,"bob","clockify",b).await.unwrap();
+        let alice=vault.get(issuer,"alice","clockify").await.unwrap().unwrap();
+        let bob=vault.get(issuer,"bob","clockify").await.unwrap().unwrap();
+        assert_eq!(alice.value.as_slice(),a);
+        assert_eq!(bob.value.as_slice(),b);
+        assert_ne!(alice.revision,bob.revision);
+        assert!(vault.get(issuer,"alice","other").await.unwrap().is_none());
+        assert!(vault.get("other","alice","clockify").await.unwrap().is_none());
+        assert!(vault.exists(issuer,"alice","clockify").await.unwrap());
+        let ciphertext:String=sqlx::query_scalar("SELECT ciphertext FROM credentials WHERE issuer=$1 AND subject=$2 AND integration=$3")
+            .bind(issuer).bind("bob").bind("clockify").fetch_one(&db).await.unwrap();
+        assert!(ciphertext.starts_with("vault:v"));
+        assert!(!ciphertext.contains("fictional-bob-key"));
+        sqlx::query("UPDATE credentials SET ciphertext=$1 WHERE issuer=$2 AND subject=$3 AND integration=$4")
+            .bind(&ciphertext).bind(issuer).bind("alice").bind("clockify").execute(&db).await.unwrap();
+        assert!(vault.get(issuer,"alice","clockify").await.is_err());
+        assert_eq!(vault.get(issuer,"bob","clockify").await.unwrap().unwrap().value.as_slice(),b);
+        vault.put(issuer,"alice","clockify",b"fictional-new-key").await.unwrap();
+        let updated=vault.get(issuer,"alice","clockify").await.unwrap().unwrap();
+        assert_ne!(updated.revision,alice.revision);
+        assert_eq!(updated.value.as_slice(),b"fictional-new-key");
+        vault.delete(issuer,"alice","clockify").await.unwrap();
+        assert!(!vault.exists(issuer,"alice","clockify").await.unwrap());
+        assert!(vault.get(issuer,"alice","clockify").await.unwrap().is_none());
+        assert_eq!(vault.get(issuer,"bob","clockify").await.unwrap().unwrap().value.as_slice(),b);
+        vault.delete(issuer,"bob","clockify").await.unwrap();
+    }
+}

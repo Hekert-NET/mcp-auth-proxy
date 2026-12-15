@@ -17,3 +17,6 @@ jobs:
       - run: cargo +stable test --all-targets
       - run: cargo +stable clippy --all-targets
       - run: docker build -t mcp-auth-proxy:ci .
+
+      - name: Test real PostgreSQL and OpenBao credential isolation
+        run: bash tests/credential-isolation.sh

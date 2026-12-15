@@ -11,3 +11,5 @@ Portal preview: React/TypeScript BFF with server-side OAuth session, credential 
 HNetManager deployment workflow and Keycloak username registration theme are implemented as staging previews; actual environment/IdP settings and live tests remain external. No SMTP required.
 
 Legacy stateful sessions and optional integration-level tools/call allowlist implemented in preview; audit output contains only integration ID, action class and status. Live upstream tests still required. No stream resumption or multi-replica session store.
+
+CI now provisions disposable PostgreSQL/OpenBao instances with fictitious keys to test credential CRUD, ciphertext-swapping rejection and rotation. Results pending for first run; no live provider is used.

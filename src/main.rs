@@ -397,7 +397,7 @@ async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Req
         .timeout(Duration::from_secs(600));
     // Protocol routing hints are rebuilt from the parsed JSON below, not trusted from the caller.
     for name in REQUEST_HEADERS {
-        if matches!(*name, "mcp-method" | "mcp-name") { continue; }
+        if matches!(*name, "mcp-method" | "mcp-name" | "content-type") { continue; }
         for value in parts.headers.get_all(*name).iter() {
             outbound = outbound.header(*name, value.clone());
         }
