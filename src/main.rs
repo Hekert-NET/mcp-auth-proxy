@@ -396,6 +396,8 @@ async fn main() -> Result<(), Error> {
     let db_url = secret("DATABASE_URL")?;
     let pool = PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(5))
         .connect(db_url.as_str()).await.map_err(|_| "Database connection failed")?;
+    sqlx::query("SELECT issuer, subject, integration, ciphertext FROM credentials LIMIT 0")
+        .execute(&pool).await.map_err(|_| "Credential schema unavailable")?;
     let vault = Vault::new(pool, client.clone(), https_url("BAO_URL")?, secret("BAO_TOKEN")?)?;
     let portal = portal::Portal::load(&cfg)?;
     let state = Arc::new(App { cfg, client, vault, portal });

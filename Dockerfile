@@ -12,7 +12,7 @@ COPY src ./src
 RUN cargo build --release
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 mcpgateway && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin mcpgateway
 COPY --from=build /src/target/release/mcp-auth-proxy /usr/local/bin/mcp-auth-proxy

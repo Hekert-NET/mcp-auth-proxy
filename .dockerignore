@@ -9,3 +9,7 @@ secrets
 
 portal/node_modules
 portal/dist
+
+images.tar.gz
+bundle.tar.gz
+upload.tar

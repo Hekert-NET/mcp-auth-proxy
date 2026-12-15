@@ -1,7 +1,0 @@
-services:
-  mcp-auth-proxy:
-    secrets:
-      - portal_client_secret
-secrets:
-  portal_client_secret:
-    file: ./secrets/portal_client_secret

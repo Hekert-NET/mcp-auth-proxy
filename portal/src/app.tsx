@@ -55,7 +55,7 @@ function App(){
  return <><header className="brand"><div className="brand-name"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></div>{state==='ready'&&<button className="secondary" onClick={logout}>Sign out</button>}</header>
  <section className="heading"><h1>{state==='signed-out'?'Welcome to MCP Gateway':'My integrations'}</h1><p>{state==='signed-out'?'Sign in to connect your tools.':'Connect once. Use your tools in any compatible MCP client.'}</p></section>
  {state==='loading'&&<p role="status">Loading…</p>}
- {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Continue to your secure account sign-in. Available login providers appear there.</p><a className="button" href="/account/login">Continue to sign in →</a></article>}
+ {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Sign in with Google or your username and password. New here? Create an account on the next screen.</p><a className="button" href="/account/login">Sign in or create account →</a></article>}
  {state==='error'&&<article className="login"><p>Account unavailable.</p><button onClick={load}>Try again</button></article>}
  {state==='ready'&&(items.length?items.map(item=><Card key={item.id} item={item} expired={expired}/>):<p>No integrations available for this account.</p>)}
  {message&&<p role="status">{message}</p>}
