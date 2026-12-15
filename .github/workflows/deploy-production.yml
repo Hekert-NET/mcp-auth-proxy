@@ -24,7 +24,7 @@ jobs:
   verify:
     if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     outputs:
       source: ${{ steps.version.outputs.source }}
       version: ${{ steps.version.outputs.version }}
@@ -53,14 +53,30 @@ jobs:
           git checkout --detach "$source"
           echo "source=$source" >> "$GITHUB_OUTPUT"
           echo "version=$REQUESTED" >> "$GITHUB_OUTPUT"
-      - name: Verify selected source
+      - name: Build once and verify selected source
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SOURCE_SHA: ${{ steps.version.outputs.source }}
         run: |
           set -euo pipefail
           cargo test --all-targets
           cargo clippy --all-targets
-          docker build -t gateway-check .
+          docker build --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$SOURCE_SHA" -t "mcp-auth-proxy:$VERSION" .
+          docker tag "mcp-auth-proxy:$VERSION" gateway-check
           bash tests/credential-isolation.sh
-          bash tests/stack-smoke.sh
+          PORTAL_BROWSER_TEST=1 bash tests/stack-smoke.sh
+          mkdir verified-bundle
+          docker save "mcp-auth-proxy:$VERSION" | gzip -1 > verified-bundle/images.tar.gz
+          tar -czf verified-bundle/bundle.tar.gz compose.yaml
+          (cd verified-bundle && sha256sum images.tar.gz bundle.tar.gz > SHA256SUMS)
+      - name: Preserve the exact tested deployment bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-bundle/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
 
   deploy:
     needs: verify
@@ -80,18 +96,19 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.source }}
           persist-credentials: false
-      - name: Build deployment bundle
+      - name: Download exact tested bundle from this workflow
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-bundle
+      - name: Check and package verified bundle (no build)
         run: |
           set -euo pipefail
-          export MCP_TAG="$VERSION"
-          # No real application environment on CI. The server owns .env.
-          test ! -e .env
-          touch .env
-          docker build --label "org.opencontainers.image.version=$VERSION" -t "mcp-auth-proxy:$VERSION" .
+          (cd verified-bundle && sha256sum --strict -c SHA256SUMS)
+          docker load -i verified-bundle/images.tar.gz
           test "$(docker image inspect "mcp-auth-proxy:$VERSION" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$VERSION"
-          docker save "mcp-auth-proxy:$VERSION" | gzip -1 > images.tar.gz
-          tar -czf bundle.tar.gz compose.yaml
-          tar -cf upload.tar images.tar.gz bundle.tar.gz
+          test "$(docker image inspect "mcp-auth-proxy:$VERSION" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_SHA"
+          tar -C verified-bundle -cf upload.tar images.tar.gz bundle.tar.gz
       - name: Install WireGuard tools
         run: |
           sudo apt-get update -qq
