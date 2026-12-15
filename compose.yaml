@@ -113,6 +113,8 @@ services:
   identity-init:
     image: mcp-auth-proxy:${MCP_TAG:-local}
     entrypoint: ["/bin/bash", "/app/stack/identity-init.sh"]
+    environment:
+      PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
     volumes:
       - keycloak-config:/bootstrap:ro
     networks: [auth]
