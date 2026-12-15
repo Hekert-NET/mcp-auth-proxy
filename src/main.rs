@@ -279,6 +279,25 @@ fn unauthorized(challenge: &HeaderValue) -> Response {
         "Authorization required").into_response())
 }
 
+// The bundled ingress intentionally blocks Keycloak's dynamic registration API.
+async fn bundled_oauth_metadata(State(app): State<Arc<App>>) -> Response {
+    if !app.cfg.bundled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let issuer = app.cfg.issuer.as_str();
+    let base = issuer.trim_end_matches('/');
+    no_store(Json(json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{base}/protocol/openid-connect/auth"),
+        "token_endpoint": format!("{base}/protocol/openid-connect/token"),
+        "jwks_uri": format!("{base}/protocol/openid-connect/certs"),
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
+    })).into_response())
+}
+
 async fn metadata(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     let (resource, scopes) = if id == "account" {
         (&app.cfg.portal_resource, app.cfg.integrations.values().map(|i| i.credential_scope.as_str()).collect::<Vec<_>>())
@@ -539,6 +558,7 @@ async fn main() -> Result<(), Error> {
         .route("/account/portal/integrations/{id}/credential", any(portal::credential))
         .route("/healthz", get(|| async { "ok" }))
         .route("/integrations", get(catalog))
+        .route("/.well-known/oauth-authorization-server/auth/realms/mcp", get(bundled_oauth_metadata))
         .route("/.well-known/oauth-protected-resource/{id}", get(metadata))
         .route("/account/integrations/{id}/credential", any(credentials))
         .route("/{id}", any(proxy))

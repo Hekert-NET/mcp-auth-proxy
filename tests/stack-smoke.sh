@@ -13,7 +13,7 @@ docker compose up -d --no-build --wait --wait-timeout 300
 curl -fsS http://127.0.0.1:18080/healthz
 curl -fsS http://127.0.0.1:18080/account | grep -q 'MCP Gateway'
 curl -fsS http://127.0.0.1:18080/auth/realms/mcp/.well-known/openid-configuration | jq -e '.issuer=="https://localhost:18443/auth/realms/mcp"' >/dev/null
-test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/clockify)" = 401
+bash tests/clockify-discovery.sh "$HNET_PUBLIC_URL" http://127.0.0.1:18080
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/auth/admin/)" = 404
 if [[ "${PORTAL_BROWSER_TEST:-0}" == 1 ]]; then
   browser_tmp=$(mktemp -d)
