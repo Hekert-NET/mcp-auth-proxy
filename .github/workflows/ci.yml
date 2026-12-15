@@ -1,7 +1,7 @@
 name: Rust checks (no deploy)
 on:
   pull_request:
-    branches: [develop, main]
+    branches: [develop, test, main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/**"
