@@ -27,4 +27,4 @@ jobs:
           persist-credentials: false
       - run: node tests/clockify-tools-fixture.mjs
       - run: docker build --tag gateway-check .
-      - run: bash tests/stack-smoke.sh
+      - run: CLOCKIFY_AUTOMATIC_CONNECT_TEST=1 bash tests/stack-smoke.sh
