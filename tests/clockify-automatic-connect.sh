@@ -33,3 +33,11 @@ jq -e --arg redirect "$redirect_uri" '
   (has("client_secret") | not)
 ' <<< "$registration_response" >/dev/null
 printf '[clockify-connect] automatic client registration contract passed\n'
+
+printf '[clockify-connect] verify scope, callback and management boundary\n'
+for rejected in '{"redirect_uris":["https://example.com/callback"],"token_endpoint_auth_method":"none"}' '{"redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"token_endpoint_auth_method":"none","scope":"clockify:credentials"}'; do
+  status="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data "$rejected" "$transport_origin/oauth/register")"
+  test "$status" = 400
+done
+status="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$transport_origin/auth/realms/mcp/clients-registrations/openid-connect")"
+test "$status" = 404
