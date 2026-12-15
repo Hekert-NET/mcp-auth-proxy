@@ -8,7 +8,7 @@ const details:Record<string,{description:string;initial:string;help?:string}>={
 async function api(path:string,method='GET',body?:object){
  const headers:Record<string,string>={'X-Portal-Request':'1'};
  if(body)headers['Content-Type']='application/json';
- return fetch(path,{method,headers,credentials:'same-origin',cache:'no-store',redirect:'error',body:body?JSON.stringify(body):undefined});
+ return fetch(path,{method,headers,credentials:'same-origin',mode:'same-origin',referrerPolicy:'same-origin',cache:'no-store',redirect:'error',body:body?JSON.stringify(body):undefined});
 }
 function Card({item,expired}:{item:Integration;expired:()=>void}){
  const [status,setStatus]=useState<Status>('loading'),[expanded,setExpanded]=useState(false),[editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
@@ -17,7 +17,7 @@ function Card({item,expired}:{item:Integration;expired:()=>void}){
  async function refresh(){try{const r=await api(path);if(r.status===401){expired();return;}if(!r.ok)throw Error();setStatus((await r.json()).connected===true?'saved':'missing');}catch{setStatus('error');setMessage('Could not check credential status.');}}
  useEffect(()=>{void refresh();},[path]);
  async function save(e:React.FormEvent){e.preventDefault();if(!key.current?.value||busy)return;const value=key.current.value;key.current.value='';setBusy(true);setMessage('');
-  try{const r=await api(path,'PUT',{value});if(r.status===401){expired();return;}if(!r.ok)throw Error();setStatus('saved');setEditing(false);setMessage('Credential saved. Connectivity has not been tested.');}catch{setMessage('Could not save. Enter your key to try again.');}finally{setBusy(false);}}
+  try{const r=await api(path,'PUT',{value});if(r.status===401){expired();return;}if(r.status===403){setMessage('Request blocked (403). Reload this page and try again.');return;}if(!r.ok)throw Error();setStatus('saved');setEditing(false);setMessage('Credential saved. Connectivity has not been tested.');}catch{setMessage('Could not save. Enter your key to try again.');}finally{setBusy(false);}}
  async function remove(){if(busy||!window.confirm('Remove this credential?'))return;setBusy(true);setMessage('');
   try{const r=await api(path,'DELETE');if(r.status===401){expired();return;}if(!r.ok)throw Error();setStatus('missing');setEditing(false);setMessage('Credential removed. Revoke the upstream key for immediate invalidation.');}catch{setMessage('Could not remove credential.');}finally{setBusy(false);}}
  async function copy(){try{await navigator.clipboard.writeText(item.url);setMessage('MCP URL copied.');}catch{setMessage('Select and copy the URL manually.');}}
