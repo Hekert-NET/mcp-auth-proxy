@@ -17,7 +17,6 @@ services:
       - bao-config:/bootstrap/bao
       - bao-data:/bootstrap/bao-data
       - bao-recovery:/bootstrap/recovery
-      - proxy-config:/bootstrap/proxy
     network_mode: none
     restart: "no"
 
@@ -165,9 +164,16 @@ services:
       retries: 12
 
   ingress:
-    image: nginx:stable-alpine
-    volumes:
-      - proxy-config:/etc/nginx/conf.d:ro
+    image: mcp-auth-proxy:${MCP_TAG:-local}
+    entrypoint: ["/usr/local/bin/caddy"]
+    command: ["run", "--config", "/app/stack/Caddyfile", "--adapter", "caddyfile"]
+    environment:
+      XDG_DATA_HOME: /tmp/caddy-data
+      XDG_CONFIG_HOME: /tmp/caddy-config
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "${HNET_PUBLISH:-127.0.0.1:8080}:8080"
     networks: [ingress, auth]
@@ -177,7 +183,7 @@ services:
       keycloak: {condition: service_healthy}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -197,5 +203,4 @@ volumes:
   bao-config:
   bao-data:
   bao-recovery:
-  proxy-config:
   postgres-data:

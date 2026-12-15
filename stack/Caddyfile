@@ -1,0 +1,80 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+(upstream_settings) {
+	header_up X-Forwarded-Host {http.request.host}
+	header_up X-Forwarded-Proto https
+	header_up X-Forwarded-Port 443
+	header_up X-Forwarded-For {http.request.remote.host}
+	header_up -Forwarded
+	transport http {
+		read_timeout 610s
+	}
+}
+
+http://:8080 {
+	route {
+		header -Server
+		request_body {
+			max_size 2097152
+		}
+
+		redir / /account 302
+
+		@blocked_registration path /auth/realms/mcp/clients-registrations /auth/realms/mcp/clients-registrations/*
+		respond @blocked_registration 404
+
+		handle /.well-known/oauth-authorization-server/auth/realms/mcp {
+			reverse_proxy mcp-auth-proxy:8080 {
+				import upstream_settings
+			}
+		}
+
+		handle /.well-known/openid-configuration/auth/realms/mcp {
+			rewrite * /auth/realms/mcp/.well-known/openid-configuration
+			reverse_proxy keycloak:8080 {
+				import upstream_settings
+			}
+		}
+
+		@mcp_realm path /auth/realms/mcp/*
+		handle @mcp_realm {
+			route {
+				# Limit the direct proxy peer, as before; never trust a supplied XFF for quotas.
+				rate_limit {
+					zone auth_burst {
+						key {http.request.remote.host}
+						window 1s
+						events 50
+					}
+					zone auth_sustained {
+						key {http.request.remote.host}
+						window 10s
+						events 100
+					}
+				}
+				reverse_proxy keycloak:8080 {
+					import upstream_settings
+				}
+			}
+		}
+
+		handle /auth/resources/* {
+			reverse_proxy keycloak:8080 {
+				import upstream_settings
+			}
+		}
+
+		@private_auth path /auth /auth/*
+		respond @private_auth 404
+
+		handle {
+			reverse_proxy mcp-auth-proxy:8080 {
+				import upstream_settings
+			}
+		}
+	}
+}
