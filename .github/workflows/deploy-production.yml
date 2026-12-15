@@ -23,7 +23,7 @@ concurrency:
 jobs:
   verify:
     if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref == 'refs/heads/develop')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       source: ${{ steps.version.outputs.source }}
