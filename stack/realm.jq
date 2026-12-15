@@ -8,12 +8,12 @@ def client($id;$secret;$redirect;$scope;$resource):
    directAccessGrantsEnabled:false,serviceAccountsEnabled:false,fullScopeAllowed:false,
    redirectUris:[$redirect],webOrigins:[],defaultClientScopes:["basic",$scope],optionalClientScopes:[],
    attributes:{"pkce.code.challenge.method":"S256"},
-   protocolMappers:[audience($resource),audience("gateway-resource")]};
+   protocolMappers:[audience($resource),audience("gateway-resource"),{name:"gateway-subject",protocol:"openid-connect",protocolMapper:"oidc-sub-mapper",config:{"access.token.claim":"true","introspection.token.claim":"true"}}]};
 def attr($name;$required):
   {name:$name,displayName:("${"+$name+"}"),permissions:{view:["admin","user"],edit:["admin","user"]},
    validations:{length:{min:1,max:255}}} + (if $required then {required:{roles:["user"]}} else {} end);
 {realm:"mcp",enabled:true,displayName:"MCP Gateway",loginTheme:"mcp-gateway",
- registrationAllowed:true,registrationEmailAsUsername:false,loginWithEmailAllowed:false,
+ attributes:{CreateDefaultClientScopes:"true"},registrationAllowed:true,registrationEmailAsUsername:false,loginWithEmailAllowed:false,
  duplicateEmailsAllowed:false,verifyEmail:false,resetPasswordAllowed:false,editUsernameAllowed:false,
  bruteForceProtected:true,permanentLockout:false,failureFactor:5,waitIncrementSeconds:60,
  sslRequired:"external",accessTokenLifespan:300,ssoSessionIdleTimeout:1800,
