@@ -48,12 +48,12 @@ http://:8080 {
 					zone auth_burst {
 						key {http.request.remote.host}
 						window 1s
-						max_events 50
+						events 50
 					}
 					zone auth_sustained {
 						key {http.request.remote.host}
 						window 10s
-						max_events 100
+						events 100
 					}
 				}
 				reverse_proxy keycloak:8080 {
