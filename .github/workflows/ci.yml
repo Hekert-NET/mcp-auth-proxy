@@ -1,7 +1,7 @@
-name: Rust checks (no deploy)
+name: PR checks (Develop, no deploy)
 on:
   pull_request:
-    branches: [develop, test, main]
+    branches: [develop]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/**"

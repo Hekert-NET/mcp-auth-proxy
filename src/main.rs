@@ -4,6 +4,7 @@ mod vault;
 mod portal;
 mod sessions;
 mod client_registration;
+mod clockify;
 
 use axum::{
     body::{to_bytes, Body},
@@ -35,6 +36,9 @@ struct Integration {
     challenge: HeaderValue,
     name: String,
     allowed_tools: Option<Vec<String>>,
+    /// Built-in tools on the provider REST API instead of proxying a remote MCP server.
+    native: Option<clockify::Endpoints>,
+    instructions: String,
 }
 
 struct Config {
@@ -67,6 +71,9 @@ struct IntegrationEntry {
 struct Upstream {
     url: String,
     header: String,
+    /// "clockify": serve the built-in Clockify tools; `url` is then the Clockify API base.
+    native: Option<String>,
+    reports: Option<String>,
 }
 
 fn required(name: &str) -> Result<String, Error> {
@@ -153,9 +160,19 @@ impl Config {
             let resource = public_base.join(&format!("/{id}"))?;
             let metadata = public_base.join(&format!("/.well-known/oauth-protected-resource/{id}"))?;
             let challenge = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{metadata}\""))?;
+            let upstream = checked_https(&manifest.upstream.url)?;
+            let native = match manifest.upstream.native.as_deref() {
+                None => None,
+                Some("clockify") => {
+                    let reports = manifest.upstream.reports.as_deref().ok_or("Native Clockify needs a reports URL")?;
+                    Some(clockify::Endpoints { api: upstream.clone(), reports: checked_https(reports)? })
+                }
+                Some(_) => return Err("Unknown native integration".into()),
+            };
+            let instructions = fs::read_to_string(entry.path().join("instructions.md")).unwrap_or_default()
+                .chars().take(8192).collect();
             let integration = Integration {
-                resource, challenge, api_header,
-                upstream: checked_https(&manifest.upstream.url)?,
+                resource, challenge, api_header, upstream, native, instructions,
                 scope: format!("{id}:invoke"), credential_scope: format!("{id}:credentials"),
                 name: manifest.integration.name,
                 allowed_tools: manifest.integration.allowed_tools,
@@ -301,8 +318,14 @@ async fn bundled_oauth_metadata(State(app): State<Arc<App>>) -> Response {
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
     });
     if client_registration::available(&app) {
-        let registration = format!("{}/oauth/register", app.cfg.public_base.as_str().trim_end_matches('/'));
+        let public = app.cfg.public_base.as_str().trim_end_matches('/');
+        let registration = format!("{public}/oauth/register");
         discovery["registration_endpoint"] = json!(registration);
+        if app.portal.is_some() {
+            // Connect wizard: sign in, require a saved integration key, then
+            // forward the unchanged request to Keycloak (see portal::authorize).
+            discovery["authorization_endpoint"] = json!(format!("{public}/oauth/authorize"));
+        }
         discovery["token_endpoint_auth_methods_supported"] = json!(["none", "client_secret_basic", "client_secret_post"]);
     }
     no_store(Json(discovery).into_response())
@@ -437,6 +460,9 @@ async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Req
         Ok(None) => return no_store((StatusCode::FORBIDDEN, "Configure your integration credential first").into_response()),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    if let Some(endpoints) = &i.native {
+        return native(&app, &id, i, endpoints, &credential.value, request).await;
+    }
     let owner = sessions::Owner { subject: sub, integration: id.clone(), revision: credential.revision };
     let private_id = match public_id.as_deref() {
         Some(id) => match app.sessions.resolve(id, &owner) {
@@ -538,6 +564,33 @@ async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Req
     no_store(response)
 }
 
+/// Built-in tools: stateless MCP with JSON responses; no upstream MCP server or session.
+async fn native(app: &App, id: &str, i: &Integration, endpoints: &clockify::Endpoints, key: &[u8], request: Request) -> Response {
+    if request.method() != Method::POST {
+        return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response());
+    }
+    let Ok(mut key) = HeaderValue::from_bytes(key) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    key.set_sensitive(true);
+    let bytes = match to_bytes(request.into_body(), MAX_BODY).await {
+        Ok(b) => b,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+    let payload = match parse_rpc(&bytes, i.allowed_tools.as_deref()) {
+        Ok(v) => v,
+        Err(s) => { audit(id, "rejected", s); return s.into_response(); }
+    };
+    let action = match payload.get("method").and_then(serde_json::Value::as_str) {
+        Some("initialize") => "initialize", Some("tools/list") => "tools_list", Some("tools/call") => "tool_call", _ => "rpc",
+    };
+    let reply = clockify::mcp::respond(&app.client, &key, endpoints, &i.instructions, &payload).await;
+    let response = match reply {
+        clockify::mcp::Reply::Accepted => StatusCode::ACCEPTED.into_response(),
+        clockify::mcp::Reply::Message(v) => Json(v).into_response(),
+    };
+    audit(id, action, response.status());
+    no_store(response)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let cfg = Config::load()?;
@@ -566,10 +619,16 @@ async fn main() -> Result<(), Error> {
         .route("/account/session", get(portal::session))
         .route("/account/logout", axum::routing::post(portal::logout))
         .route("/account/portal/integrations/{id}/credential", any(portal::credential))
+        .route("/account/connect", get(portal::index))
+        .route("/account/connect/state", get(portal::connect_state))
+        .route("/oauth/authorize", get(portal::authorize))
+        .route("/oauth/continue", get(portal::resume))
+        .route("/oauth/cancel", axum::routing::post(portal::cancel))
         .route("/oauth/register", axum::routing::post(client_registration::register).layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/healthz", get(|| async { "ok" }))
         .route("/integrations", get(catalog))
         .route("/.well-known/oauth-authorization-server/auth/realms/mcp", get(bundled_oauth_metadata))
+        .route("/.well-known/openid-configuration/auth/realms/mcp", get(bundled_oauth_metadata))
         .route("/.well-known/oauth-protected-resource/{id}", get(metadata))
         .route("/account/integrations/{id}/credential", any(credentials))
         .route("/{id}", any(proxy))

@@ -1,0 +1,56 @@
+name: Build release candidate (Develop)
+on:
+  push:
+    branches: [develop]
+    paths-ignore: ['.hnet-deploy-request']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-build-develop
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.ref == 'refs/heads/develop' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify exact candidate source
+        id: source
+        run: |
+          set -euo pipefail
+          bash tests/release-fingerprint.sh
+          echo "fingerprint=$(bash scripts/release-fingerprint.sh)" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Rust tests and Clippy
+        run: |
+          set -euo pipefail
+          cargo +stable test --all-targets
+          cargo +stable clippy --all-targets
+      - name: Clockify tool fixture
+        run: node tests/clockify-tools-fixture.mjs
+      - name: Credential isolation and authorized gateway (real PostgreSQL/OpenBao)
+        run: bash tests/credential-isolation.sh
+      - name: Build the candidate image exactly once
+        env:
+          FINGERPRINT: ${{ steps.source.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "net.hekert.source-fingerprint=$FINGERPRINT" -t mcp-auth-proxy:candidate .
+          mkdir candidate
+          docker save mcp-auth-proxy:candidate | gzip -1 > candidate/images.tar.gz
+          tar -czf candidate/bundle.tar.gz compose.yaml
+          image=$(docker image inspect mcp-auth-proxy:candidate --format '{{.Id}}')
+          jq -n --arg fingerprint "$FINGERPRINT" --arg revision "$GITHUB_SHA" --arg image "$image" '{fingerprint:$fingerprint,revision:$revision,image:$image}' > candidate/release.json
+          (cd candidate && sha256sum images.tar.gz bundle.tar.gz release.json > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ steps.source.outputs.fingerprint }}
+          path: candidate/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
