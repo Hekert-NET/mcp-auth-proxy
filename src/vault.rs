@@ -3,6 +3,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use sha2::{Digest,Sha256};
+
+pub struct Credential { pub value: Zeroizing<Vec<u8>>, pub revision: [u8;32] }
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -52,16 +55,17 @@ impl Vault {
         Ok(())
     }
 
-    pub async fn get(&self, issuer: &str, sub: &str, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, ()> {
+    pub async fn get(&self, issuer: &str, sub: &str, id: &str) -> Result<Option<Credential>, ()> {
         let ciphertext: Option<String> = sqlx::query_scalar(
             "SELECT ciphertext FROM credentials WHERE issuer=$1 AND subject=$2 AND integration=$3")
             .bind(issuer).bind(sub).bind(id).fetch_optional(&self.db).await.map_err(|_| ())?;
         let Some(ciphertext) = ciphertext else { return Ok(None); };
+        let revision = Sha256::digest(ciphertext.as_bytes()).into();
         let plain = self.transit(&self.decrypt_url, &json!({
             "ciphertext": ciphertext, "context": context(issuer, sub, id)
         }), "plaintext").await?;
         let bytes = STANDARD.decode(plain.as_bytes()).map_err(|_| ())?;
-        Ok(Some(Zeroizing::new(bytes)))
+        Ok(Some(Credential { value: Zeroizing::new(bytes), revision }))
     }
 
     pub async fn exists(&self, issuer: &str, sub: &str, id: &str) -> Result<bool, ()> {

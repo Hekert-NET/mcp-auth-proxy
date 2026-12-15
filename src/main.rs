@@ -1,5 +1,6 @@
 mod vault;
 mod portal;
+mod sessions;
 
 use axum::{
     body::{to_bytes, Body},
@@ -19,7 +20,7 @@ use zeroize::Zeroizing;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 const MAX_BODY: usize = 2 * 1024 * 1024;
-const REQUEST_HEADERS: &[&str] = &["accept", "content-type", "mcp-protocol-version", "last-event-id"];
+const REQUEST_HEADERS: &[&str] = &["accept", "content-type", "mcp-protocol-version", "mcp-method", "mcp-name"];
 const RESPONSE_HEADERS: &[&str] = &["content-type", "content-encoding", "mcp-protocol-version", "retry-after"];
 
 struct Integration {
@@ -30,6 +31,7 @@ struct Integration {
     api_header: HeaderName,
     challenge: HeaderValue,
     name: String,
+    allowed_tools: Option<Vec<String>>,
 }
 
 struct Config {
@@ -54,6 +56,7 @@ struct IntegrationEntry {
     id: String,
     name: String,
     enabled: bool,
+    allowed_tools: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +141,7 @@ impl Config {
                 upstream: checked_https(&manifest.upstream.url)?,
                 scope: format!("{id}:invoke"), credential_scope: format!("{id}:credentials"),
                 name: manifest.integration.name,
+                allowed_tools: manifest.integration.allowed_tools,
             };
             if integrations.insert(id, integration).is_some() { return Err("Duplicate integration".into()); }
         }
@@ -157,6 +161,7 @@ struct App {
     client: Client,
     vault: Vault,
     portal: Option<portal::Portal>,
+    sessions: sessions::Sessions,
 }
 
 #[derive(Deserialize)]
@@ -318,7 +323,30 @@ async fn credentials(State(app): State<Arc<App>>, Path(id): Path<String>, reques
             .map(|_| StatusCode::NO_CONTENT.into_response()),
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
-    no_store(result.unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()))
+    let response = result.unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    no_store(response)
+}
+
+// Only integration ID, fixed action category and numeric status enter audit logs.
+// No subject, tool name, credentials, arguments or upstream response body.
+fn audit(integration:&str, action:&str, status:StatusCode) {
+    eprintln!("audit integration={} action={} status={}",integration,action,status.as_u16());
+}
+
+fn parse_rpc(bytes:&[u8], allowed:Option<&[String]>)->Result<serde_json::Value,StatusCode>{
+    let v:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|StatusCode::BAD_REQUEST)?;
+    if !v.is_object() || v.get("jsonrpc").and_then(serde_json::Value::as_str)!=Some("2.0"){
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if let Some(method)=v.get("method"){
+        let method=method.as_str().ok_or(StatusCode::BAD_REQUEST)?;
+        if method=="tools/call"{
+            let name=v.get("params").and_then(|p|p.get("name")).and_then(serde_json::Value::as_str)
+                .filter(|s|!s.is_empty()).ok_or(StatusCode::BAD_REQUEST)?;
+            if allowed.is_some_and(|a|!a.iter().any(|x|x==name)){return Err(StatusCode::FORBIDDEN);}
+        }
+    }
+    Ok(v)
 }
 
 async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Request) -> Response {
@@ -333,45 +361,109 @@ async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Req
         Err(StatusCode::UNAUTHORIZED) => return unauthorized(&i.challenge),
         Err(s) => return s.into_response(),
     };
-    // Preview only: stateful upstream sessions and resume IDs are deliberately unsupported.
-    if request.headers().contains_key("mcp-session-id") || request.headers().contains_key("last-event-id") {
-        return (StatusCode::BAD_REQUEST, "Stateful sessions and resume are not supported").into_response();
+    if request.headers().contains_key("last-event-id") {
+        return (StatusCode::BAD_REQUEST, "Stream resumption is not supported").into_response();
     }
+    let public_id = match sessions::read_id(request.headers()) {
+        Ok(Some(v)) => match v.to_str() {
+            Ok(id) => Some(id.to_owned()),
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        },
+        Ok(None) => None,
+        Err(s) => return s.into_response(),
+    };
     let credential = match app.vault.get(app.cfg.issuer.as_str(), &sub, &id).await {
         Ok(Some(v)) => v,
         Ok(None) => return no_store((StatusCode::FORBIDDEN, "Configure your integration credential first").into_response()),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    let Ok(mut value) = HeaderValue::from_bytes(&credential) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    let owner = sessions::Owner { subject: sub, integration: id.clone(), revision: credential.revision };
+    let private_id = match public_id.as_deref() {
+        Some(id) => match app.sessions.resolve(id, &owner) {
+            Ok(v) => Some(v),
+            Err(s) => return no_store(s.into_response()),
+        },
+        None => None,
+    };
+    if request.method() == Method::DELETE && private_id.is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Ok(mut value) = HeaderValue::from_bytes(&credential.value) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
     value.set_sensitive(true);
     let (parts, body) = request.into_parts();
     let mut outbound = app.client.request(parts.method.clone(), i.upstream.clone())
         .header(i.api_header.clone(), value)
         .header(header::ACCEPT_ENCODING, "identity")
         .timeout(Duration::from_secs(600));
+    // Protocol routing hints are rebuilt from the parsed JSON below, not trusted from the caller.
     for name in REQUEST_HEADERS {
+        if matches!(*name, "mcp-method" | "mcp-name") { continue; }
         for value in parts.headers.get_all(*name).iter() {
             outbound = outbound.header(*name, value.clone());
         }
     }
+    if let Some(v) = &private_id { outbound = outbound.header(sessions::HEADER, v.clone()); }
+    let mut initializing = false;
+    let mut action = if parts.method == Method::DELETE { "terminate" } else { "stream" };
     if parts.method == Method::POST {
         let bytes = match to_bytes(body, MAX_BODY).await {
             Ok(b) => b,
             Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         };
-        outbound = outbound.body(bytes);
+        let payload = match parse_rpc(&bytes, i.allowed_tools.as_deref()) {
+            Ok(v) => v,
+            Err(s) => { audit(&id,"rejected",s); return s.into_response(); }
+        };
+        let rpc_method = payload.get("method").and_then(serde_json::Value::as_str);
+        initializing = rpc_method == Some("initialize");
+        if initializing && private_id.is_some() { return StatusCode::BAD_REQUEST.into_response(); }
+        action = match rpc_method {
+            Some("initialize") => "initialize", Some("tools/list") => "tools_list",
+            Some("tools/call") => "tool_call", _ => "rpc",
+        };
+        if let Some(method) = rpc_method {
+            let Ok(h) = HeaderValue::from_str(method) else { return StatusCode::BAD_REQUEST.into_response(); };
+            outbound = outbound.header("mcp-method", h);
+        }
+        if matches!(rpc_method, Some("tools/call" | "resources/read" | "prompts/get")) {
+            if let Some(name) = payload.get("params").and_then(|v|v.get(if rpc_method==Some("resources/read") {"uri"} else {"name"})).and_then(serde_json::Value::as_str) {
+                let Ok(h) = HeaderValue::from_str(name) else { return StatusCode::BAD_REQUEST.into_response(); };
+                outbound = outbound.header("mcp-name", h);
+            }
+        }
+        // Canonical JSON prevents parser ambiguity in tool allow-list enforcement.
+        outbound = outbound.json(&payload);
     }
     let upstream = match outbound.send().await {
         Ok(r) => r,
-        Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        Err(_) => { audit(&id,action,StatusCode::BAD_GATEWAY); return StatusCode::BAD_GATEWAY.into_response(); }
     };
     let status = upstream.status();
-    if upstream.headers().contains_key("mcp-session-id") {
-        return (StatusCode::BAD_GATEWAY, "Stateful upstream not supported").into_response();
+    audit(&id,action,status);
+    if let Some(id) = public_id.as_deref() {
+        if status == StatusCode::NOT_FOUND || (parts.method==Method::DELETE && status.is_success()) {
+            app.sessions.remove(id,&owner);
+        }
     }
     if status.is_redirection() || status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN
         || status.is_server_error() {
         return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let returned = match sessions::read_id(upstream.headers()) {
+        Ok(v) => v,
+        Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+    };
+    let mut new_id = None;
+    if let Some(returned) = returned {
+        if let Some(expected) = &private_id {
+            if expected != returned { return StatusCode::BAD_GATEWAY.into_response(); }
+        } else {
+            if !initializing || !status.is_success() { return StatusCode::BAD_GATEWAY.into_response(); }
+            match app.sessions.create(owner,returned.clone()) {
+                Ok(v) => new_id=Some(v),
+                Err(s) => return s.into_response(),
+            }
+        }
     }
     let mut response_headers = HeaderMap::new();
     for name in RESPONSE_HEADERS {
@@ -379,6 +471,7 @@ async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Req
             response_headers.append(HeaderName::from_static(name), value.clone());
         }
     }
+    if let Some(v) = new_id { response_headers.insert(sessions::HEADER,v); }
     let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
     *response.status_mut() = status;
     *response.headers_mut() = response_headers;
@@ -400,7 +493,7 @@ async fn main() -> Result<(), Error> {
         .execute(&pool).await.map_err(|_| "Credential schema unavailable")?;
     let vault = Vault::new(pool, client.clone(), https_url("BAO_URL")?, secret("BAO_TOKEN")?)?;
     let portal = portal::Portal::load(&cfg)?;
-    let state = Arc::new(App { cfg, client, vault, portal });
+    let state = Arc::new(App { cfg, client, vault, portal, sessions: sessions::Sessions::default() });
     let router = Router::new()
         .route("/account", get(portal::index))
         .route("/account/assets/{asset}", get(portal::asset))
@@ -460,6 +553,14 @@ mod tests {
         assert!(origin_allowed(&h, None));
         h.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
         assert!(!origin_allowed(&h, None));
+    }
+    #[test]
+    fn checks_explicit_tool_allowlist_and_rejects_batch(){
+        let allowed=vec!["read".to_owned()];
+        assert!(parse_rpc(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read"}}"#,Some(&allowed)).is_ok());
+        assert_eq!(parse_rpc(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write"}}"#,Some(&allowed)).unwrap_err(),StatusCode::FORBIDDEN);
+        assert_eq!(parse_rpc(br#"[{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write"}}]"#,Some(&allowed)).unwrap_err(),StatusCode::BAD_REQUEST);
+        assert_eq!(parse_rpc(br#"{"jsonrpc":"2.0","method":"tools/call","params":{}}"#,None).unwrap_err(),StatusCode::BAD_REQUEST);
     }
     #[test]
     fn validates_integration_configuration() {
