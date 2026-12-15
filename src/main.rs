@@ -1,4 +1,5 @@
 mod vault;
+mod portal;
 
 use axum::{
     body::{to_bytes, Body},
@@ -155,6 +156,7 @@ struct App {
     cfg: Config,
     client: Client,
     vault: Vault,
+    portal: Option<portal::Portal>,
 }
 
 #[derive(Deserialize)]
@@ -210,8 +212,7 @@ fn origin_allowed(headers: &HeaderMap, allowed: Option<&HeaderValue>) -> bool {
     }
 }
 
-async fn identity(app: &App, headers: &HeaderMap, resource: &Url, scope: &str) -> Result<String, StatusCode> {
-    let token = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+async fn introspect(app: &App, token: &str) -> Result<Claims, StatusCode> {
     let cfg = &app.cfg;
     let response = app.client.post(cfg.introspection.clone())
         .basic_auth(&cfg.client_id, Some(cfg.client_secret.as_str()))
@@ -219,9 +220,14 @@ async fn identity(app: &App, headers: &HeaderMap, resource: &Url, scope: &str) -
         .timeout(Duration::from_secs(8))
         .send().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if !response.status().is_success() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
-    let claims = response.json::<Claims>().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    response.json::<Claims>().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn identity(app: &App, headers: &HeaderMap, resource: &Url, scope: &str) -> Result<String, StatusCode> {
+    let token = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let claims = introspect(app, token).await?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?.as_secs();
-    if !validate_claims(&claims, cfg.issuer.as_str(), resource.as_str(), scope, now) {
+    if !validate_claims(&claims, app.cfg.issuer.as_str(), resource.as_str(), scope, now) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(claims.sub)
@@ -391,8 +397,16 @@ async fn main() -> Result<(), Error> {
     let pool = PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(5))
         .connect(db_url.as_str()).await.map_err(|_| "Database connection failed")?;
     let vault = Vault::new(pool, client.clone(), https_url("BAO_URL")?, secret("BAO_TOKEN")?)?;
-    let state = Arc::new(App { cfg, client, vault });
+    let portal = portal::Portal::load(&cfg)?;
+    let state = Arc::new(App { cfg, client, vault, portal });
     let router = Router::new()
+        .route("/account", get(portal::index))
+        .route("/account/assets/{asset}", get(portal::asset))
+        .route("/account/login", get(portal::login))
+        .route("/account/callback", get(portal::callback))
+        .route("/account/session", get(portal::session))
+        .route("/account/logout", axum::routing::post(portal::logout))
+        .route("/account/portal/integrations/{id}/credential", any(portal::credential))
         .route("/healthz", get(|| async { "ok" }))
         .route("/integrations", get(catalog))
         .route("/.well-known/oauth-protected-resource/{id}", get(metadata))

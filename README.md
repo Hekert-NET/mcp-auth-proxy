@@ -21,8 +21,12 @@ PostgreSQL stores only ciphertext. OpenBao uses a derived AES-256-GCM key and a 
    GET /account/integrations/clockify/credential -> {"connected":true/false}
    PUT /account/integrations/clockify/credential with application/json body {"value":"..."} -> 204
    DELETE /account/integrations/clockify/credential -> 204
-   All require Authorization: Bearer <account access token>. Do not paste credentials into chat or shell history. Use a secure HTTP client; a portal with OAuth login is not implemented yet.
+   All require Authorization: Bearer <account access token>. Do not paste credentials into chat or shell history. Use a secure HTTP client; or use the optional account portal.
 7. Add https://mcp.example.com/clockify as a custom MCP endpoint in ChatGPT with OAuth. Resource metadata: /.well-known/oauth-protected-resource/clockify. Account metadata: /.well-known/oauth-protected-resource/account. Use the invocation client only.
+
+## Optional account portal
+
+React/TypeScript portal at /account, served by Rust. Register a separate confidential OAuth client with authorization code + mandatory S256 PKCE, client_secret_basic, exact redirect https://mcp.example.com/account/callback, no service accounts, single account audience and only permitted credential scopes. The provider must support the resource parameter or equivalent fixed audience mapping and issue stable subjects across clients. Set PORTAL_ENABLED=true and the four commented PORTAL_* settings; create secrets/portal_client_secret with the same permissions as the other secrets. Use docker compose -f compose.yaml -f compose.portal.yaml up -d --build. Expose /account and its subpaths over TLS. Preserve Origin; do not log callback query or credential bodies. Browser requests use Secure HttpOnly SameSite=Lax cookies, exact Origin for writes, a custom header, no CORS, and CSP. State is single-use and expires after 5 minutes. Access tokens stay in process memory; sessions expire after 30 minutes or token expiry. Single instance only, no refresh; restart logs users out. Sign-out is local, not provider-wide. Credential status is presence only. UI does not show saved keys. Build locally in portal with npm install and npm run build. Dependency lockfiles, live OAuth/browser tests and security review are mandatory before public deployment.
 
 ## Integration packages
 
@@ -31,7 +35,7 @@ The trusted operator supplies a directory of packages; each contains manifest.to
 ## Production gates
 
 - Current implementation is deliberately stateless: requests with MCP session IDs or resume IDs, and upstreams returning a session ID, are rejected. Verify Clockify behavior, then implement tenant-bound session mapping before supporting stateful upstreams.
-- No React portal, organization tenancy, tool-level permissions, audit trail, automatic secret renewal, key recovery, or attestation yet. Skills are not a security boundary. Existing in-flight calls may finish after a credential is deleted; revoke the upstream key for immediate invalidation. Database backups may retain deleted ciphertext.
+- No organization tenancy, tool-level permissions, audit trail, automatic secret renewal, key recovery, or attestation yet. Skills are not a security boundary. Existing in-flight calls may finish after a credential is deleted; revoke the upstream key for immediate invalidation. Database backups may retain deleted ciphertext.
 - Add integration tests for independent users, malformed tokens, credential CRUD, copied ciphertext, upstream behavior, account/invocation separation, session isolation and fail-closed dependencies. Test actual ChatGPT OAuth and Clockify discovery/calls. Add dependency/image scanning, commit Cargo.lock and use locked builds, pin Docker base digests, operational rate limits and security review.
 - No workflow deploys or publishes images or uses self-hosted runners; CI uses GitHub-hosted runners with read-only permissions. Configure protected develop/test/main branches and required reviews/CI in GitHub; these settings are not applied by this code. Promote feature -> develop -> test -> main. Deployment remains manual or via an independently secured deployment manager, only from approved releases. No deploy endpoint exists.
 

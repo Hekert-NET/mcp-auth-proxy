@@ -5,3 +5,6 @@
 /secrets/
 *.pem
 *.key
+
+/portal/node_modules/
+/portal/dist/

@@ -5,3 +5,5 @@
 - 0.4: Versioned skill packages, export/import, reviewed tool descriptions, tool-level read/write enforcement, package signing.
 - 0.5: Security review, dependency pinning, vulnerability scanning, backup/rotation, protected deployment via manage.hekert.net.
 - 1.0: Optional client-controlled credentials through a self-hosted agent or attested confidential workload, with independently verified threat model. Central hosted mode remains explicitly operator-trusted.
+
+Portal preview: React/TypeScript BFF with server-side OAuth session, credential management, per-integration status. Live OAuth, browser and multi-user integration tests still pending.

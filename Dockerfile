@@ -1,3 +1,10 @@
+FROM node:22-bookworm-slim AS portal-build
+WORKDIR /portal
+COPY portal/package.json portal/build.mjs ./
+RUN npm install --no-audit --no-fund
+COPY portal/src ./src
+RUN npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml ./
@@ -10,6 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && groupadd -g 10001 mcpgateway && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin mcpgateway
 COPY --from=build /src/target/release/mcp-auth-proxy /usr/local/bin/mcp-auth-proxy
 COPY integrations /app/integrations
+COPY --from=portal-build /portal/dist /app/portal/dist
+ENV PORTAL_ASSETS_DIR=/app/portal/dist
 ENV INTEGRATIONS_DIR=/app/integrations
 USER 10001:10001
 EXPOSE 8080
