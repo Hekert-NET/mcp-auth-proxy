@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod clockify_fixture;
 mod vault;
 mod portal;
 mod sessions;
