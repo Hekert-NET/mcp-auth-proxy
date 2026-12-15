@@ -301,8 +301,14 @@ async fn bundled_oauth_metadata(State(app): State<Arc<App>>) -> Response {
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
     });
     if client_registration::available(&app) {
-        let registration = format!("{}/oauth/register", app.cfg.public_base.as_str().trim_end_matches('/'));
+        let public = app.cfg.public_base.as_str().trim_end_matches('/');
+        let registration = format!("{public}/oauth/register");
         discovery["registration_endpoint"] = json!(registration);
+        if app.portal.is_some() {
+            // Connect wizard: sign in, require a saved integration key, then
+            // forward the unchanged request to Keycloak (see portal::authorize).
+            discovery["authorization_endpoint"] = json!(format!("{public}/oauth/authorize"));
+        }
         discovery["token_endpoint_auth_methods_supported"] = json!(["none", "client_secret_basic", "client_secret_post"]);
     }
     no_store(Json(discovery).into_response())
@@ -566,10 +572,16 @@ async fn main() -> Result<(), Error> {
         .route("/account/session", get(portal::session))
         .route("/account/logout", axum::routing::post(portal::logout))
         .route("/account/portal/integrations/{id}/credential", any(portal::credential))
+        .route("/account/connect", get(portal::index))
+        .route("/account/connect/state", get(portal::connect_state))
+        .route("/oauth/authorize", get(portal::authorize))
+        .route("/oauth/continue", get(portal::resume))
+        .route("/oauth/cancel", axum::routing::post(portal::cancel))
         .route("/oauth/register", axum::routing::post(client_registration::register).layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/healthz", get(|| async { "ok" }))
         .route("/integrations", get(catalog))
         .route("/.well-known/oauth-authorization-server/auth/realms/mcp", get(bundled_oauth_metadata))
+        .route("/.well-known/openid-configuration/auth/realms/mcp", get(bundled_oauth_metadata))
         .route("/.well-known/oauth-protected-resource/{id}", get(metadata))
         .route("/account/integrations/{id}/credential", any(credentials))
         .route("/{id}", any(proxy))

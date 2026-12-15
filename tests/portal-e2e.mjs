@@ -237,6 +237,102 @@ try{
       '; OAuth='+callbackError);
   }
   }
+  // ChatGPT connect wizard: account -> required API key -> consent -> callback.
+  // The ChatGPT callback is intercepted locally and never contacted.
+  {
+  const callback='https://chatgpt.com/connector_platform_oauth_redirect';
+  const scope='openid offline_access clockify:invoke';
+  const meta=await (await fetch('http://127.0.0.1:18080/.well-known/oauth-authorization-server/auth/realms/mcp')).json();
+  assert.equal(meta.authorization_endpoint,origin+'/oauth/authorize');
+  const oidc=await (await fetch('http://127.0.0.1:18080/.well-known/openid-configuration/auth/realms/mcp')).json();
+  assert.equal(oidc.authorization_endpoint,origin+'/oauth/authorize');
+  async function wizardContext(){
+    const ctx=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block'});
+    const page=await ctx.newPage();
+    const hits=[];const paths=[];
+    await ctx.route(url=>url.origin==='https://chatgpt.com',async route=>{
+      hits.push(new URL(route.request().url()));
+      await route.fulfill({status:200,contentType:'text/html',body:'<main id="ci-callback">Local CI callback captured</main>'});
+    });
+    page.on('request',r=>{if(r.isNavigationRequest())paths.push(new URL(r.url()).pathname);});
+    const reg=await page.request.post(origin+'/oauth/register',{data:{redirect_uris:[callback],response_types:['code'],
+      grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope}});
+    assert.equal(reg.status(),201);
+    const {client_id}=await reg.json();
+    function start(){
+      const state=randomBytes(16).toString('base64url');const verifier=randomBytes(48).toString('base64url');
+      const url=new URL(meta.authorization_endpoint);
+      url.search=new URLSearchParams({response_type:'code',client_id,redirect_uri:callback,scope,resource:origin+'/clockify',state,
+        code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
+      return {url:url.href,state,verifier};
+    }
+    return {ctx,page,hits,paths,client_id,start};
+  }
+  let phase='setup';
+  const w=await wizardContext();
+  try{
+    phase='account step';
+    const first=w.start();
+    await w.page.goto(first.url);
+    await w.page.getByRole('heading',{name:'Do you have an account?'}).waitFor({timeout:15000});
+    phase='new account registration';
+    await w.page.getByRole('link',{name:'No, create an account'}).click();
+    await w.page.locator('#kc-register-form').waitFor({timeout:15000});
+    await w.page.locator('input[name="username"]').fill('ci-'+randomBytes(8).toString('hex'));
+    const password=await w.page.getByLabel('Generated password').inputValue({timeout:15000});
+    assert.ok(password.length>=20);
+    await w.page.getByText('I have saved my password.',{exact:false}).click();
+    await w.page.locator('#kc-register-form [type="submit"]').click();
+    phase='api key step';
+    await w.page.getByRole('heading',{name:'Add your Clockify API key'}).waitFor({timeout:30000});
+    if (w.hits.length) throw new Error();
+    await w.page.locator('#wizard-key').fill('fictional-ci-wizard-key');
+    await w.page.getByRole('button',{name:'Save & connect →'}).click();
+    phase='consent';
+    const consent=w.page.locator('form [name="accept"]').first();
+    const done=w.page.locator('#ci-callback');
+    await consent.or(done).first().waitFor({timeout:30000});
+    if (await consent.isVisible()) await consent.click();
+    await done.waitFor({timeout:15000});
+    phase='callback';
+    const hit=w.hits.at(-1);
+    if (hit.searchParams.get('state')!==first.state||!hit.searchParams.get('code')||hit.searchParams.has('error')) throw new Error();
+    phase='token exchange';
+    const exchanged=await w.page.request.post(meta.token_endpoint,{form:{grant_type:'authorization_code',client_id:w.client_id,
+      redirect_uri:callback,code:hit.searchParams.get('code'),code_verifier:first.verifier,resource:origin+'/clockify'}});
+    if (exchanged.status()!==200) throw new Error('HTTP '+exchanged.status());
+    phase='saved key skips the wizard';
+    await w.page.goto(origin+'/account');
+    assert.deepEqual(await api(w.page),{status:200,body:{connected:true}});
+    const again=w.start();const before=w.paths.length;
+    await w.page.goto(again.url);
+    await w.page.locator('#ci-callback').waitFor({timeout:30000});
+    if (w.paths.slice(before).includes('/account/connect')) throw new Error();
+    const second=w.hits.at(-1);
+    if (second.searchParams.get('state')!==again.state||!second.searchParams.get('code')) throw new Error();
+  } catch (error) {
+    // Only the named phase and path; never query strings, tokens or keys.
+    throw new Error('Connect wizard failed at '+phase+'; path='+new URL(w.page.url()).pathname+(error.message?'; '+error.message:''));
+  }
+  await w.ctx.close();
+  phase='cancel';
+  const c=await wizardContext();
+  try{
+    const req=c.start();
+    await c.page.goto(req.url);
+    await c.page.getByRole('heading',{name:'Do you have an account?'}).waitFor({timeout:15000});
+    await c.page.getByRole('button',{name:'Cancel connection'}).click();
+    await c.page.locator('#ci-callback').waitFor({timeout:15000});
+    const hit=c.hits.at(-1);
+    if (hit.searchParams.get('error')!=='access_denied'||hit.searchParams.get('state')!==req.state||hit.searchParams.has('code')) throw new Error();
+    const invalid=await c.page.request.get(origin+'/oauth/authorize?response_type=code&client_id='+c.client_id+'&redirect_uri='+encodeURIComponent('https://evil.example/cb'),{maxRedirects:0});
+    assert.equal(invalid.status(),400);
+  } catch (error) {
+    throw new Error('Connect wizard failed at '+phase+'; path='+new URL(c.page.url()).pathname+(error.message?'; '+error.message:''));
+  }
+  await c.ctx.close();
+  console.log('Connect wizard: new account, required API key, consent, callback, skip when saved and cancel passed.');
+  }
   await next.close();await b.ctx.close();
   console.log('Real registration, login, credential persistence, delete and user isolation passed.');
 }finally{
