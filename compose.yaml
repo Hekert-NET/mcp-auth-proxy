@@ -1,0 +1,21 @@
+services:
+  mcp-auth-proxy:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    secrets:
+      - introspection_secret
+      - upstream_key
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+secrets:
+  introspection_secret:
+    file: ./secrets/introspection_secret
+  upstream_key:
+    file: ./secrets/upstream_key
