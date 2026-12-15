@@ -4,13 +4,19 @@ export MCP_TAG=smoke
 export HNET_PUBLISH=127.0.0.1:18080
 export HNET_PUBLIC_URL=https://localhost:18443
 export COMPOSE_PROJECT_NAME=mcp-smoke-${GITHUB_RUN_ID:-$$}
-cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then docker compose logs --tail 30 mcp-auth-proxy identity-init >&2 || true; fi; docker compose down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then docker compose logs --tail 30 ingress mcp-auth-proxy identity-init >&2 || true; fi; docker compose down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 # Reuse the image already built by the current CI job.
 if docker image inspect gateway-check >/dev/null 2>&1; then docker tag gateway-check mcp-auth-proxy:smoke; else docker tag mcp-auth-proxy:ci mcp-auth-proxy:smoke; fi
 docker compose config -q
+docker run --rm --entrypoint caddy "mcp-auth-proxy:$MCP_TAG" validate --config /app/stack/Caddyfile --adapter caddyfile
 docker compose up -d --no-build --wait --wait-timeout 300
 curl -fsS http://127.0.0.1:18080/healthz
+headers="$(curl -sSI -H 'Host: mcp.example.test' http://127.0.0.1:18080/ | tr -d '\r')"
+grep -Eq '^HTTP/[^ ]+ 302([[:space:]]|$)' <<< "$headers"
+grep -Eiq '^location:[[:space:]]*/account$' <<< "$headers"
+curl -fsS http://127.0.0.1:18080/.well-known/openid-configuration/auth/realms/mcp | jq -e '.issuer=="https://localhost:18443/auth/realms/mcp"' >/dev/null
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/auth/realms/master/.well-known/openid-configuration)" = 404
 curl -fsS http://127.0.0.1:18080/account | grep -q 'MCP Gateway'
 curl -fsS http://127.0.0.1:18080/auth/realms/mcp/.well-known/openid-configuration | jq -e '.issuer=="https://localhost:18443/auth/realms/mcp"' >/dev/null
 bash tests/clockify-discovery.sh "$HNET_PUBLIC_URL" http://127.0.0.1:18080
