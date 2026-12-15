@@ -9,9 +9,7 @@ def client($id;$secret;$redirect;$scope;$resource):
    redirectUris:[$redirect],webOrigins:[],defaultClientScopes:["basic",$scope],optionalClientScopes:[],
    attributes:{"pkce.code.challenge.method":"S256"},
    protocolMappers:[audience($resource),audience("gateway-resource"),{name:"gateway-subject",protocol:"openid-connect",protocolMapper:"oidc-sub-mapper",config:{"access.token.claim":"true","introspection.token.claim":"true"}}]};
-def attr($name;$required):
-  {name:$name,displayName:("${"+$name+"}"),permissions:{view:["admin","user"],edit:["admin","user"]},
-   validations:{length:{min:1,max:255}}} + (if $required then {required:{roles:["user"]}} else {} end);
+
 {realm:"mcp",enabled:true,displayName:"MCP Gateway",loginTheme:"mcp-gateway",
  attributes:{CreateDefaultClientScopes:"true"},registrationAllowed:true,registrationEmailAsUsername:false,loginWithEmailAllowed:false,
  duplicateEmailsAllowed:false,verifyEmail:false,resetPasswordAllowed:false,editUsernameAllowed:false,
@@ -28,7 +26,6 @@ def attr($name;$required):
   client("gateway-account";$portal;($base+"/account/callback");"clockify:credentials";($base+"/account")),
   client("clockify-mcp";$mcp;"https://chatgpt.com/connector_platform_oauth_redirect";"clockify:invoke";($base+"/clockify"))
  ],
- components:{"org.keycloak.userprofile.UserProfileProvider":[{name:"declarative-user-profile",providerId:"declarative-user-profile",config:{kcUserProfileConfig:[({attributes:[attr("username";true),attr("email";false),attr("firstName";false),attr("lastName";false)],unmanagedAttributePolicy:"DISABLED"}|tojson)]}}]},
  identityProviders:(if ($google|length)>0 and ($googleSecret|length)>0 then
  [{alias:"google",providerId:"google",enabled:true,trustEmail:false,firstBrokerLoginFlowAlias:"first broker login",
    config:{clientId:$google,clientSecret:$googleSecret,defaultScope:"openid email profile",syncMode:"IMPORT"}}] else [] end)

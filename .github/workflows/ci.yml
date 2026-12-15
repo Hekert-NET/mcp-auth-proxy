@@ -15,6 +15,7 @@ on:
       - "Dockerfile"
       - ".dockerignore"
       - "compose.yaml"
+      - ".github/workflows/ci.yml"
 permissions:
   contents: read
 concurrency:
@@ -23,8 +24,8 @@ concurrency:
 jobs:
   checks:
     if: "!github.event.pull_request.draft"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -32,3 +33,16 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo +stable test --all-targets
       - run: cargo +stable clippy --all-targets
+      - name: Verify the browser account flow on account-related changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          paths=$(git diff --name-only "$BASE_SHA" HEAD)
+          if ! grep -Eq '^((src|portal|stack|config)/|tests/(portal-|stack-smoke)|compose\.yaml$|Dockerfile$)' <<< "$paths"; then
+            echo "No account-flow inputs changed"
+            exit 0
+          fi
+          docker build -t gateway-check .
+          PORTAL_BROWSER_TEST=1 bash tests/stack-smoke.sh
