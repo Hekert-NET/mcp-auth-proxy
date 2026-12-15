@@ -203,12 +203,19 @@ fn audience_matches(aud: &serde_json::Value, resource: &str) -> bool {
         || aud.as_array().is_some_and(|a| a.len() == 1 && a[0].as_str() == Some(resource))
 }
 
+fn claim_rejection(c: &Claims, issuer: &str, resource: &str, scope: &str, now: u64) -> Option<&'static str> {
+    if !c.active { Some("inactive") }
+    else if c.iss != issuer { Some("issuer") }
+    else if c.sub.is_empty() || c.sub.len() > 256 || c.sub.chars().any(char::is_control) { Some("subject") }
+    else if c.exp <= now || c.nbf > now { Some("time") }
+    else if !c.token_type.eq_ignore_ascii_case("bearer") { Some("type") }
+    else if !audience_matches(&c.aud, resource) { Some("audience") }
+    else if !c.scope.split_ascii_whitespace().any(|s| s == scope) { Some("scope") }
+    else { None }
+}
+
 fn validate_claims(c: &Claims, issuer: &str, resource: &str, scope: &str, now: u64) -> bool {
-    c.active && c.iss == issuer && !c.sub.is_empty() && c.sub.len() <= 256
-        && !c.sub.chars().any(char::is_control) && c.exp > now && c.nbf <= now
-        && c.token_type.eq_ignore_ascii_case("bearer")
-        && audience_matches(&c.aud, resource)
-        && c.scope.split_ascii_whitespace().any(|s| s == scope)
+    claim_rejection(c, issuer, resource, scope, now).is_none()
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
