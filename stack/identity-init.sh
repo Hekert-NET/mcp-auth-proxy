@@ -79,6 +79,16 @@ jq -e --arg redirect "$callback" '
 ' <<< "$profile" >/dev/null
 public_id=$(jq -er .id <<< "$profile")
 available_scopes="$(admin "$realm/client-scopes")"
+# Keycloak skips the consent page when no requested scope is marked visible,
+# even if the client has consentRequired. Mark only Clockify invocation.
+invoke_scope_id="$(jq -er '[.[]|select(.name=="clockify:invoke")] | if length==1 then .[0].id else error("Expected one Clockify invocation scope") end' <<< "$available_scopes")"
+invoke_scope_url="$realm/client-scopes/$invoke_scope_id"
+invoke_scope="$(admin "$invoke_scope_url")"
+if ! jq -e '.attributes["display.on.consent.screen"] == "true"' <<< "$invoke_scope" >/dev/null; then
+  jq -c '.attributes["display.on.consent.screen"]="true" | .attributes["consent.screen.text"]="Connect to Clockify using your saved account credential"' <<< "$invoke_scope" |
+    admin -X PUT --data @- "$invoke_scope_url" >/dev/null
+fi
+admin "$invoke_scope_url" | jq -e '.name=="clockify:invoke" and .attributes["display.on.consent.screen"]=="true"' >/dev/null
 for required in basic clockify:invoke; do
   scope_id="$(jq -er --arg name "$required" '[.[]|select(.name==$name)] | if length==1 then .[0].id else error("Expected one managed scope") end' <<< "$available_scopes")"
   admin -X PUT "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
