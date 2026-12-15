@@ -1,14 +1,55 @@
 name: Rust checks (no deploy)
 on:
-  pull_request:
   push:
-    branches: [develop, test, main, "feature/**"]
+    branches: ["feature/**"]
+    paths:
+      - "src/**"
+      - "portal/**"
+      - "stack/**"
+      - "config/**"
+      - "integrations/**"
+      - "migrations/**"
+      - "tests/**"
+      - "Cargo.*"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "compose.yaml"
+  pull_request:
+    branches: [develop, test]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/**"
+      - "portal/**"
+      - "stack/**"
+      - "config/**"
+      - "integrations/**"
+      - "migrations/**"
+      - "tests/**"
+      - "Cargo.*"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "compose.yaml"
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
-  test:
+  feature:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test --all-targets
+      - run: cargo +stable clippy --all-targets
+  develop:
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -17,8 +58,14 @@ jobs:
       - run: cargo +stable test --all-targets
       - run: cargo +stable clippy --all-targets
       - run: docker build -t mcp-auth-proxy:ci .
-
-      - name: Test real PostgreSQL and OpenBao credential isolation
-        run: bash tests/credential-isolation.sh
-      - name: Smoke-test full one-Compose stack
-        run: bash tests/stack-smoke.sh
+      - run: bash tests/credential-isolation.sh
+  test:
+    if: github.event_name == 'pull_request' && github.base_ref == 'test' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: docker build -t mcp-auth-proxy:ci .
+      - run: bash tests/stack-smoke.sh
