@@ -250,11 +250,21 @@ try{
     const ctx=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block'});
     const page=await ctx.newPage();
     const hits=[];const paths=[];
+    // Redirects after a form POST may bypass routing and land on Chromium's
+    // error page, so the callback is observed on the request itself.
     await ctx.route(url=>url.origin==='https://chatgpt.com',async route=>{
-      hits.push(new URL(route.request().url()));
       await route.fulfill({status:200,contentType:'text/html',body:'<main id="ci-callback">Local CI callback captured</main>'});
     });
-    page.on('request',r=>{if(r.isNavigationRequest())paths.push(new URL(r.url()).pathname);});
+    page.on('request',r=>{
+      const u=new URL(r.url());
+      if(r.isNavigationRequest())paths.push(u.pathname);
+      if(u.origin==='https://chatgpt.com'&&u.pathname==='/connector_platform_oauth_redirect')hits.push(u);
+    });
+    async function hit(after,timeout){
+      for(const end=Date.now()+timeout;Date.now()<end;await page.waitForTimeout(100))
+        if(hits.length>after)return hits.at(-1);
+      throw new Error('no callback');
+    }
     const reg=await page.request.post(origin+'/oauth/register',{data:{redirect_uris:[callback],response_types:['code'],
       grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope}});
     assert.equal(reg.status(),201);
@@ -266,7 +276,7 @@ try{
         code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
       return {url:url.href,state,verifier};
     }
-    return {ctx,page,hits,paths,client_id,start};
+    return {ctx,page,hits,paths,client_id,start,hit};
   }
   let phase='setup';
   const w=await wizardContext();
@@ -290,12 +300,10 @@ try{
     await w.page.getByRole('button',{name:'Save & connect →'}).click();
     phase='consent';
     const consent=w.page.locator('form [name="accept"]').first();
-    const done=w.page.locator('#ci-callback');
-    await consent.or(done).first().waitFor({timeout:30000});
-    if (await consent.isVisible()) await consent.click();
-    await done.waitFor({timeout:15000});
+    await consent.waitFor({timeout:30000}).catch(()=>{});
+    if (!w.hits.length && await consent.isVisible()) await consent.click({noWaitAfter:true});
     phase='callback';
-    const hit=w.hits.at(-1);
+    const hit=await w.hit(0,15000);
     if (hit.searchParams.get('state')!==first.state||!hit.searchParams.get('code')||hit.searchParams.has('error')) throw new Error();
     phase='token exchange';
     const exchanged=await w.page.request.post(meta.token_endpoint,{form:{grant_type:'authorization_code',client_id:w.client_id,
@@ -305,10 +313,10 @@ try{
     await w.page.goto(origin+'/account');
     assert.deepEqual(await api(w.page),{status:200,body:{connected:true}});
     const again=w.start();const before=w.paths.length;
-    await w.page.goto(again.url);
-    await w.page.locator('#ci-callback').waitFor({timeout:30000});
+    const seen=w.hits.length;
+    await w.page.goto(again.url).catch(()=>{});
+    const second=await w.hit(seen,30000);
     if (w.paths.slice(before).includes('/account/connect')) throw new Error();
-    const second=w.hits.at(-1);
     if (second.searchParams.get('state')!==again.state||!second.searchParams.get('code')) throw new Error();
   } catch (error) {
     // Only the named phase and path; never query strings, tokens or keys.
@@ -321,9 +329,8 @@ try{
     const req=c.start();
     await c.page.goto(req.url);
     await c.page.getByRole('heading',{name:'Do you have an account?'}).waitFor({timeout:15000});
-    await c.page.getByRole('button',{name:'Cancel connection'}).click();
-    await c.page.locator('#ci-callback').waitFor({timeout:15000});
-    const hit=c.hits.at(-1);
+    await c.page.getByRole('button',{name:'Cancel connection'}).click({noWaitAfter:true});
+    const hit=await c.hit(0,15000);
     if (hit.searchParams.get('error')!=='access_denied'||hit.searchParams.get('state')!==req.state||hit.searchParams.has('code')) throw new Error();
     const invalid=await c.page.request.get(origin+'/oauth/authorize?response_type=code&client_id='+c.client_id+'&redirect_uri='+encodeURIComponent('https://evil.example/cb'),{maxRedirects:0});
     assert.equal(invalid.status(),400);
