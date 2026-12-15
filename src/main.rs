@@ -243,7 +243,7 @@ async fn proxy(State(app): State<Arc<App>>, request: Request) -> Response {
     let mut response_headers = HeaderMap::new();
     for name in RESPONSE_HEADERS {
         for value in upstream.headers().get_all(*name).iter() {
-            response_headers.append(HeaderName::from_static(*name), value.clone());
+            response_headers.append(HeaderName::from_static(name), value.clone());
         }
     }
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
