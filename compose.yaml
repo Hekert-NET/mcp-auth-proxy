@@ -1,0 +1,25 @@
+services:
+  mcp-auth-proxy:
+    image: mcp-auth-proxy:${MCP_TAG:-local}
+    build:
+      context: .
+      labels:
+        org.opencontainers.image.version: ${MCP_TAG:-local}
+    env_file: .env
+    environment:
+      PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
+    ports:
+      - "${HNET_PUBLISH:-127.0.0.1:8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:8080/healthz"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 30s

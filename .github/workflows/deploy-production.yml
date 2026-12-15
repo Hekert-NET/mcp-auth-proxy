@@ -1,0 +1,131 @@
+name: HNetManager deploy (protected)
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Approved release tag or exact commit SHA"
+        required: true
+        type: string
+      environment:
+        description: "Pre-created protected HNetManager environment"
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: hnet-deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'Hekert-NET/mcp-auth-proxy' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      source: ${{ steps.version.outputs.source }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source and version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then
+            [[ "$REQUESTED" == "$GITHUB_SHA" ]] || { echo "Branch deployments must use the dispatched commit"; exit 1; }
+            source="$REQUESTED"
+          elif [[ "$REQUESTED" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "Release deployments require main"; exit 1; }
+            source=$(git rev-parse --verify "refs/tags/$REQUESTED^{commit}")
+            git merge-base --is-ancestor "$source" "$GITHUB_SHA"
+            [[ "v$(git show "$source:VERSION" | tr -d '[:space:]')" == "$REQUESTED" ]]
+          else
+            echo "Invalid version"; exit 1
+          fi
+          git checkout --detach "$source"
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "version=$REQUESTED" >> "$GITHUB_OUTPUT"
+      - name: Verify selected source
+        run: |
+          set -euo pipefail
+          cargo test --all-targets
+          cargo clippy --all-targets
+          docker build -t gateway-check .
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      SOURCE_SHA: ${{ needs.verify.outputs.source }}
+    steps:
+      - name: Require explicit operator enablement and authorized identity
+        env:
+          ENABLED: ${{ vars.DEPLOY_ENABLED }}
+          ALLOWED_ACTOR: ${{ vars.DEPLOY_ALLOWED_ACTOR }}
+          ALLOWED_REF: ${{ vars.DEPLOY_ALLOWED_REF }}
+        run: |
+          set -euo pipefail
+          [[ "$ENABLED" == true && -n "$ALLOWED_ACTOR" && -n "$ALLOWED_REF" ]]
+          [[ "$GITHUB_ACTOR" == "$ALLOWED_ACTOR" && "$GITHUB_TRIGGERING_ACTOR" == "$ALLOWED_ACTOR" ]]
+          [[ "$GITHUB_REF" == "$ALLOWED_REF" ]]
+          [[ "$VERSION" =~ ^([0-9a-f]{40}|v[0-9]+\.[0-9]+\.[0-9]+)$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.verify.outputs.source }}
+          persist-credentials: false
+      - name: Build deployment bundle
+        run: |
+          set -euo pipefail
+          export MCP_TAG="$VERSION"
+          # No real application environment on CI. The server owns .env.
+          test ! -e .env
+          touch .env
+          docker build --label "org.opencontainers.image.version=$VERSION" -t "mcp-auth-proxy:$VERSION" .
+          test "$(docker image inspect "mcp-auth-proxy:$VERSION" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$VERSION"
+          docker save "mcp-auth-proxy:$VERSION" | gzip -1 > images.tar.gz
+          tar -czf bundle.tar.gz compose.yaml
+          tar -cf upload.tar images.tar.gz bundle.tar.gz
+      - name: Install WireGuard tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools >/dev/null
+      - name: Deliver and check health
+        env:
+          WG_CONFIG: ${{ secrets.DEPLOY_WG_CONFIG }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${WG_CONFIG:?}" "${SSH_KEY:?}" "${KNOWN_HOSTS:?}" "${DEPLOY_HOST:?}" "${DEPLOY_USER:?}"
+          [[ "$DEPLOY_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          tmp=$(mktemp -d)
+          cleanup() {
+            sudo wg-quick down hnet-deploy >/dev/null 2>&1 || true
+            sudo rm -f /etc/wireguard/hnet-deploy.conf
+            rm -rf "$tmp"
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$WG_CONFIG" | sudo tee /etc/wireguard/hnet-deploy.conf >/dev/null
+          sudo chmod 600 /etc/wireguard/hnet-deploy.conf
+          sudo wg-quick up hnet-deploy
+          printf '%s\n' "$SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$tmp/known_hosts"
+          printf 'Host server\n HostName %s\n User %s\n IdentityFile %s/key\n UserKnownHostsFile %s/known_hosts\n StrictHostKeyChecking yes\n IdentitiesOnly yes\n BatchMode yes\n ConnectTimeout 15\n ServerAliveInterval 15\n' "$DEPLOY_HOST" "$DEPLOY_USER" "$tmp" "$tmp" > "$tmp/config"
+          ssh -F "$tmp/config" server "deploy $VERSION" < upload.tar
+          out=$(ssh -F "$tmp/config" server status)
+          printf '%s\n' "$out"
+          grep -qx "versie: $VERSION" <<< "$out"
+          grep -qx 'status: healthy' <<< "$out"
+      - name: Cleanup
+        if: always()
+        run: rm -f images.tar.gz bundle.tar.gz upload.tar .env
