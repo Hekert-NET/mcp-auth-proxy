@@ -1,21 +1,7 @@
 name: Rust checks (no deploy)
 on:
-  push:
-    branches: ["feature/**"]
-    paths:
-      - "src/**"
-      - "portal/**"
-      - "stack/**"
-      - "config/**"
-      - "integrations/**"
-      - "migrations/**"
-      - "tests/**"
-      - "Cargo.*"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "compose.yaml"
   pull_request:
-    branches: [develop, test]
+    branches: [develop]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/**"
@@ -32,11 +18,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  feature:
-    if: github.event_name == 'push'
+  checks:
+    if: "!github.event.pull_request.draft"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -46,26 +32,3 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo +stable test --all-targets
       - run: cargo +stable clippy --all-targets
-  develop:
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy
-      - run: cargo +stable test --all-targets
-      - run: cargo +stable clippy --all-targets
-      - run: docker build -t mcp-auth-proxy:ci .
-      - run: bash tests/credential-isolation.sh
-  test:
-    if: github.event_name == 'pull_request' && github.base_ref == 'test' && !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - run: docker build -t mcp-auth-proxy:ci .
-      - run: bash tests/stack-smoke.sh

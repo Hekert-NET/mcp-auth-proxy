@@ -94,7 +94,11 @@ fn permitted(app:&App,c:&Claims,t:u64)->Vec<String>{
 }
 pub async fn index(State(app):State<Arc<App>>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
-    harden(([(header::CONTENT_TYPE,"text/html; charset=utf-8")],p.index.clone()).into_response())
+    let mut response = harden(([(header::CONTENT_TYPE,"text/html; charset=utf-8")],p.index.clone()).into_response());
+    // no-referrer on the document can turn the Origin of same-origin writes into "null".
+    // Retain no-referrer on OAuth callback/redirect responses, not on the portal document.
+    response.headers_mut().insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    response
 }
 pub async fn asset(State(app):State<Arc<App>>,Path(a):Path<String>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
@@ -186,6 +190,7 @@ mod tests{
         assert!(!protected("https://mcp.example",&h,&Method::GET));
         h.insert("x-portal-request",HeaderValue::from_static("1"));
         assert!(protected("https://mcp.example",&h,&Method::GET));assert!(!protected("https://mcp.example",&h,&Method::PUT));
+        h.insert(header::ORIGIN,HeaderValue::from_static("null"));assert!(!protected("https://mcp.example",&h,&Method::PUT));
         h.insert(header::ORIGIN,HeaderValue::from_static("https://evil.example"));assert!(!protected("https://mcp.example",&h,&Method::PUT));
         h.insert(header::ORIGIN,HeaderValue::from_static("https://mcp.example"));assert!(protected("https://mcp.example",&h,&Method::PUT));
     }
