@@ -1,0 +1,29 @@
+name: Cancel redundant CI runs (one-time)
+on:
+  push:
+    branches: [ops/cancel-ci-20261215]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cancel:
+    if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.actor == 'KevinHekert' && github.ref == 'refs/heads/ops/cancel-ci-20261215'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Cancel only the six requested Rust checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 49580184735 49580182481 49580147806 49580147000 49580116866 49580110821; do
+            info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")
+            if [[ "$(jq -r .name <<< "$info")" != "Rust checks (no deploy)" ]]; then
+              echo "Refusing unexpected workflow $id"; exit 1
+            fi
+            if [[ "$(jq -r .status <<< "$info")" == completed ]]; then
+              echo "$id already completed"
+            else
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" && echo "Cancellation requested: $id" || echo "Check status manually: $id"
+            fi
+          done
