@@ -141,7 +141,14 @@ pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Call
     if !result.token_type.eq_ignore_ascii_case("bearer")||token.is_empty()||token.len()>16384||!token.bytes().all(|b|b.is_ascii_graphic()){return error(StatusCode::UNAUTHORIZED);}
     let claims=match introspect(&app,token.as_str()).await{Ok(c)=>c,Err(s)=>return error(s)};
     let Some(t)=now()else{return error(StatusCode::SERVICE_UNAVAILABLE);};
-    if permitted(&app,&claims,t).is_empty(){return error(StatusCode::FORBIDDEN);}
+    if permitted(&app,&claims,t).is_empty(){
+        for i in app.cfg.integrations.values(){
+            if let Some(reason)=claim_rejection(&claims,app.cfg.issuer.as_str(),app.cfg.portal_resource.as_str(),&i.credential_scope,t){
+                eprintln!("portal callback rejected: {}",reason);
+            }
+        }
+        return harden((StatusCode::FORBIDDEN,"Sign-in could not be completed. Return to /account and try again.").into_response());
+    }
     let ttl=1800.min(claims.exp.saturating_sub(t));let id=random();
     {let mut s=p.store.lock().await;s.prune();
         if let Some(old)=cookie(&h,SESSION){s.sessions.remove(&old);}
