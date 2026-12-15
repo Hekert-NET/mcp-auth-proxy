@@ -38,7 +38,7 @@ function Card({item,expired}:{item:Integration;expired:()=>void}){
    </form>}
    {saved&&<><h3>Your MCP endpoint</h3><div className="copy-row"><code>{item.url}</code><button className="secondary" onClick={copy}>Copy</button></div>
     <p className="hint">Add this URL in your MCP client and select OAuth. Sign in with the same gateway account.</p>
-    <details><summary>Connection details</summary><p>Authentication: OAuth 2.1</p><p>Scope: <code>{item.scope}</code></p><p>OAuth client registration may be required. Ask your gateway administrator for the client configuration.</p></details>
+    <details><summary>Connection details</summary><p>Authentication: OAuth 2.1</p><p>Scope: <code>{item.scope}</code></p><p>For ChatGPT, use the pre-registered client ID clockify-mcp and request the displayed scope. The administrator supplies the client secret securely; exact callback URI must match.</p></details>
     <div className="credential"><span><strong>Personal API key</strong><small>Encrypted at rest · never displayed</small></span><span aria-hidden="true">••••••••</span></div>
     {!editing?<div className="actions"><button className="secondary" onClick={()=>{setEditing(true);setMessage('');}}>Replace key</button><button className="danger" onClick={remove} disabled={busy}>Remove</button></div>:<form onSubmit={save} autoComplete="off"><label htmlFor={'replace-'+item.id}>New API key</label><input id={'replace-'+item.id} type="password" ref={key} autoComplete="new-password" maxLength={4096} required/><div className="actions"><button disabled={busy}>{busy?'Saving…':'Save key'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button></div></form>}
    </>}

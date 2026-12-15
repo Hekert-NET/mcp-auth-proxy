@@ -43,6 +43,7 @@ struct Config {
     portal_resource: Url,
     integrations: HashMap<String, Integration>,
     origin: Option<HeaderValue>,
+    bundled: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +99,18 @@ fn https_url(name: &str) -> Result<Url, Error> {
     checked_https(&required(name)?)
 }
 
+fn identity_endpoint(name: &str, issuer: &Url, bundled: bool, internal_path: &str) -> Result<Url, Error> {
+    if bundled {
+        let expected = format!("http://keycloak:8080{internal_path}");
+        if required(name)? != expected { return Err("Invalid bundled identity endpoint".into()); }
+        Ok(Url::parse(&expected)?)
+    } else {
+        let url = https_url(name)?;
+        if url.origin() != issuer.origin() { return Err("Identity endpoint must share issuer origin".into()); }
+        Ok(url)
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 48 && id.as_bytes()[0].is_ascii_lowercase()
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -115,8 +128,9 @@ impl Config {
         let public_base = https_url("PUBLIC_BASE_URL")?;
         if public_base.path() != "/" { return Err("PUBLIC_BASE_URL must have no path".into()); }
         let issuer = https_url("OAUTH_ISSUER")?;
-        let introspection = https_url("OAUTH_INTROSPECTION_URL")?;
-        if issuer.origin() != introspection.origin() {
+        let bundled = env::var("BUNDLED_STACK").as_deref() == Ok("true");
+        let introspection = identity_endpoint("OAUTH_INTROSPECTION_URL", &issuer, bundled, "/auth/realms/mcp/protocol/openid-connect/token/introspect")?;
+        if !bundled && issuer.origin() != introspection.origin() {
             return Err("Introspection URL must share the issuer origin".into());
         }
         let portal_resource = public_base.join("/account")?;
@@ -149,7 +163,7 @@ impl Config {
         let origin = env::var("ALLOWED_ORIGIN").ok().filter(|v| !v.is_empty())
             .map(|v| HeaderValue::from_str(&v)).transpose()?;
         Ok(Self {
-            public_base, issuer, introspection, portal_resource, integrations, origin,
+            public_base, issuer, introspection, portal_resource, integrations, origin, bundled,
             client_id: required("OAUTH_INTROSPECTION_CLIENT_ID")?,
             client_secret: secret("OAUTH_INTROSPECTION_CLIENT_SECRET")?,
         })
@@ -225,7 +239,17 @@ async fn introspect(app: &App, token: &str) -> Result<Claims, StatusCode> {
         .timeout(Duration::from_secs(8))
         .send().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if !response.status().is_success() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
-    response.json::<Claims>().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    let mut claims = response.json::<Claims>().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    // Keycloak requires the introspection client itself to be an audience.
+    // Strip only this exact, fixed additional audience in bundled mode; resource validation remains strict.
+    if cfg.bundled && cfg.client_id == "gateway-resource" {
+        if let Some(aud) = claims.aud.as_array_mut() {
+            if aud.len() == 2 && aud.iter().any(|a| a.as_str() == Some("gateway-resource")) {
+                aud.retain(|a| a.as_str() != Some("gateway-resource"));
+            }
+        }
+    }
+    Ok(claims)
 }
 
 async fn identity(app: &App, headers: &HeaderMap, resource: &Url, scope: &str) -> Result<String, StatusCode> {
@@ -491,7 +515,11 @@ async fn main() -> Result<(), Error> {
         .connect(db_url.as_str()).await.map_err(|_| "Database connection failed")?;
     sqlx::query("SELECT issuer, subject, integration, ciphertext FROM credentials LIMIT 0")
         .execute(&pool).await.map_err(|_| "Credential schema unavailable")?;
-    let vault = Vault::new(pool, client.clone(), https_url("BAO_URL")?, secret("BAO_TOKEN")?)?;
+    let bao = if cfg.bundled {
+        if required("BAO_URL")? != "http://openbao:8200" { return Err("Invalid bundled vault endpoint".into()); }
+        Url::parse("http://openbao:8200")?
+    } else { https_url("BAO_URL")? };
+    let vault = Vault::new(pool, client.clone(), bao, secret("BAO_TOKEN")?)?;
     let portal = portal::Portal::load(&cfg)?;
     let state = Arc::new(App { cfg, client, vault, portal, sessions: sessions::Sessions::default() });
     let router = Router::new()

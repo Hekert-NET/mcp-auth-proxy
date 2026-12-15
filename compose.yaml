@@ -1,25 +1,186 @@
+# One self-contained stack. HNetManager manages only the published ingress.
 services:
+  setup:
+    image: mcp-auth-proxy:${MCP_TAG:-local}
+    user: "0:0"
+    entrypoint: ["/bin/bash", "/app/stack/setup.sh"]
+    environment:
+      PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    volumes:
+      - pg-config:/bootstrap/pg
+      - gateway-config:/bootstrap/gateway
+      - keycloak-config:/bootstrap/keycloak
+      - keycloak-import:/bootstrap/import
+      - keycloak-theme:/bootstrap/theme
+      - bao-config:/bootstrap/bao
+      - bao-data:/bootstrap/bao-data
+      - bao-recovery:/bootstrap/recovery
+      - proxy-config:/bootstrap/proxy
+    network_mode: none
+    restart: "no"
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD_FILE: /bootstrap/admin_password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - pg-config:/bootstrap:ro
+      - pg-config:/docker-entrypoint-initdb.d:ro
+    networks: [database]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 512m
+
+  openbao:
+    image: ghcr.io/openbao/openbao:2.4.4@sha256:01bdba095690b1fe7cc1ec956ca422cfe01fd9a994ea28d9a6a2f84886dc9569
+    user: "100:1000"
+    entrypoint: ["bao"]
+    command: ["server", "-config=/bootstrap/server.hcl"]
+    volumes:
+      - bao-data:/openbao/data
+      - bao-config:/bootstrap:ro
+    networks: [vault]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    restart: unless-stopped
+    mem_limit: 256m
+
+  vault-manager:
+    image: mcp-auth-proxy:${MCP_TAG:-local}
+    entrypoint: ["/bin/bash", "/app/stack/vault-manager.sh"]
+    volumes:
+      - bao-recovery:/recovery
+      - gateway-config:/runtime
+    networks: [vault]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+      openbao: {condition: service_started}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /runtime/bao_token && curl -fsS --max-time 3 http://openbao:8200/v1/sys/health >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+    mem_limit: 96m
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        export KC_DB_PASSWORD="$$(cat /bootstrap/db_password)"
+        export KC_BOOTSTRAP_ADMIN_PASSWORD="$$(cat /bootstrap/admin_password)"
+        exec /opt/keycloak/bin/kc.sh start --import-realm
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_BOOTSTRAP_ADMIN_USERNAME: gateway-admin
+      KC_HOSTNAME: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}/auth
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_RELATIVE_PATH: /
+      JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m"
+    volumes:
+      - keycloak-config:/bootstrap:ro
+      - keycloak-import:/opt/keycloak/data/import:ro
+      - keycloak-theme:/opt/keycloak/themes:ro
+    networks: [database, auth]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; read -r line <&3; [[ \"$$line\" == *' 200 '* ]]"]
+      interval: 10s
+      timeout: 5s
+      retries: 45
+      start_period: 60s
+    mem_limit: 1024m
+
   mcp-auth-proxy:
     image: mcp-auth-proxy:${MCP_TAG:-local}
     build:
       context: .
       labels:
         org.opencontainers.image.version: ${MCP_TAG:-local}
-    env_file: .env
+    entrypoint: ["/bin/bash", "/app/stack/gateway.sh"]
     environment:
       PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
-    ports:
-      - "${HNET_PUBLISH:-127.0.0.1:8080}:8080"
+      BUNDLED_STACK: "true"
+      DATABASE_URL_FILE: /runtime/database_url
+      BAO_URL: http://openbao:8200
+      BAO_TOKEN_FILE: /runtime/bao_token
+      OAUTH_INTROSPECTION_CLIENT_ID: gateway-resource
+      OAUTH_INTROSPECTION_CLIENT_SECRET_FILE: /runtime/introspection_secret
+      PORTAL_ENABLED: "true"
+      PORTAL_CLIENT_ID: gateway-account
+      PORTAL_CLIENT_SECRET_FILE: /runtime/portal_secret
+    volumes:
+      - gateway-config:/runtime:ro
+    networks: [database, vault, auth, ingress]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      vault-manager: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
     read_only: true
     cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     mem_limit: 256m
     pids_limit: 128
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:8080/healthz"]
-      interval: 20s
+      interval: 10s
       timeout: 6s
-      retries: 5
-      start_period: 30s
+      retries: 12
+
+  ingress:
+    image: nginx:stable-alpine
+    volumes:
+      - proxy-config:/etc/nginx/conf.d:ro
+    ports:
+      - "${HNET_PUBLISH:-127.0.0.1:8080}:8080"
+    networks: [ingress, auth]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+      mcp-auth-proxy: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 128m
+
+networks:
+  database: {internal: true}
+  vault: {internal: true}
+  auth: {}
+  ingress: {}
+volumes:
+  pg-config:
+  gateway-config:
+  keycloak-config:
+  keycloak-import:
+  keycloak-theme:
+  bao-config:
+  bao-data:
+  bao-recovery:
+  proxy-config:
+  postgres-data:

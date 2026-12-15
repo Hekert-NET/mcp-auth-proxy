@@ -32,8 +32,8 @@ impl Portal {
             _=>return Err("Invalid PORTAL_ENABLED".into()),
         }
         let authorization=https_url("PORTAL_AUTHORIZATION_URL")?;
-        let token=https_url("PORTAL_TOKEN_URL")?;
-        if authorization.origin()!=cfg.issuer.origin() || token.origin()!=cfg.issuer.origin(){
+        let token=identity_endpoint("PORTAL_TOKEN_URL",&cfg.issuer,cfg.bundled,"/auth/realms/mcp/protocol/openid-connect/token")?;
+        if authorization.origin()!=cfg.issuer.origin() || (!cfg.bundled && token.origin()!=cfg.issuer.origin()){
             return Err("Portal OAuth URLs must share issuer origin".into());
         }
         let client_id=required("PORTAL_CLIENT_ID")?;

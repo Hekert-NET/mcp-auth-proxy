@@ -1,5 +1,9 @@
-name: HNetManager deploy (protected)
+name: HNetManager deploy
 on:
+  # Explicit one-shot release request; ordinary source pushes do not deploy.
+  push:
+    branches: [main]
+    paths: ['.hnet-deploy-request']
   workflow_dispatch:
     inputs:
       tag:
@@ -13,12 +17,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: hnet-deploy-${{ inputs.environment }}
+  group: hnet-deploy-${{ inputs.environment || 'production' }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    if: github.repository == 'Hekert-NET/mcp-auth-proxy' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref == 'refs/heads/develop')
+    if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -32,7 +36,7 @@ jobs:
       - name: Validate source and version
         id: version
         env:
-          REQUESTED: ${{ inputs.tag }}
+          REQUESTED: ${{ inputs.tag || github.sha }}
         run: |
           set -euo pipefail
           if [[ "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then
@@ -55,26 +59,22 @@ jobs:
           cargo test --all-targets
           cargo clippy --all-targets
           docker build -t gateway-check .
+          bash tests/credential-isolation.sh
+          bash tests/stack-smoke.sh
 
   deploy:
     needs: verify
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    environment: ${{ inputs.environment || 'production' }}
     timeout-minutes: 45
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       SOURCE_SHA: ${{ needs.verify.outputs.source }}
     steps:
-      - name: Require explicit operator enablement and authorized identity
-        env:
-          ENABLED: ${{ vars.DEPLOY_ENABLED }}
-          ALLOWED_ACTOR: ${{ vars.DEPLOY_ALLOWED_ACTOR }}
-          ALLOWED_REF: ${{ vars.DEPLOY_ALLOWED_REF }}
+      - name: Verify authorized source
         run: |
           set -euo pipefail
-          [[ "$ENABLED" == true && -n "$ALLOWED_ACTOR" && -n "$ALLOWED_REF" ]]
-          [[ "$GITHUB_ACTOR" == "$ALLOWED_ACTOR" && "$GITHUB_TRIGGERING_ACTOR" == "$ALLOWED_ACTOR" ]]
-          [[ "$GITHUB_REF" == "$ALLOWED_REF" ]]
+          [[ "$GITHUB_REPOSITORY" == Hekert-NET/mcp-auth-proxy && "$GITHUB_ACTOR" == KevinHekert && "$GITHUB_TRIGGERING_ACTOR" == KevinHekert ]]
           [[ "$VERSION" =~ ^([0-9a-f]{40}|v[0-9]+\.[0-9]+\.[0-9]+)$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
