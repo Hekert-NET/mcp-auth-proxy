@@ -43,3 +43,72 @@ fi
 admin "$profile_url" | jq -e '(.attributes | any(.name == "username")) and
   ([.attributes[] | select(.name == "email" or .name == "firstName" or .name == "lastName") | has("required")] | all(. == false))' >/dev/null
 echo "Keycloak username-only registration profile verified."
+
+# Add only a named public OAuth profile. The public registration endpoint
+# returns metadata for this profile but cannot create or edit Keycloak clients.
+# No change to the confidential portal account or existing Clockify client.
+realm="$base/admin/realms/mcp"
+public_base="$(printenv PUBLIC_BASE_URL)"
+public_base="${public_base%/}"
+public_client=clockify-chatgpt
+callback=https://chatgpt.com/connector_platform_oauth_redirect
+resource="$public_base/clockify"
+existing="$(admin "$realm/clients?clientId=$public_client" | jq -ce --arg client "$public_client" '[.[]|select(.clientId==$client)]')"
+if [[ "$existing" == "[]" ]]; then
+  jq -nc --arg id "$public_client" --arg redirect "$callback" --arg resource "$resource" '
+    def audience($value):
+      {name:("audience-"+$value),protocol:"openid-connect",protocolMapper:"oidc-audience-mapper",
+       config:{"included.custom.audience":$value,"access.token.claim":"true","id.token.claim":"false","introspection.token.claim":"true"}};
+    {clientId:$id,name:"ChatGPT — Clockify",enabled:true,protocol:"openid-connect",publicClient:true,
+     standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,
+     fullScopeAllowed:false,consentRequired:true,redirectUris:[$redirect],webOrigins:[],
+     defaultClientScopes:["basic","clockify:invoke"],optionalClientScopes:[],
+     attributes:{"pkce.code.challenge.method":"S256","hnet-managed-profile":"clockify-chatgpt"},
+     protocolMappers:[audience($resource),audience("gateway-resource"),
+       {name:"gateway-subject",protocol:"openid-connect",protocolMapper:"oidc-sub-mapper",
+        config:{"access.token.claim":"true","introspection.token.claim":"true"}}]}' |
+    admin -X POST --data @- "$realm/clients" >/dev/null
+fi
+profile="$(admin "$realm/clients?clientId=$public_client" | jq -ce --arg client "$public_client" '[.[]|select(.clientId==$client)] | if length==1 then .[0] else error("Expected one managed public client") end')"
+jq -e --arg redirect "$callback" '
+  .attributes["hnet-managed-profile"] == "clockify-chatgpt" and
+  .attributes["pkce.code.challenge.method"] == "S256" and
+  .enabled and .publicClient and .consentRequired and .standardFlowEnabled and
+  (.implicitFlowEnabled|not) and (.directAccessGrantsEnabled|not) and
+  (.serviceAccountsEnabled|not) and (.fullScopeAllowed|not) and .redirectUris == [$redirect]
+' <<< "$profile" >/dev/null
+public_id=$(jq -er .id <<< "$profile")
+available_scopes="$(admin "$realm/client-scopes")"
+# Keycloak skips the consent page when no requested scope is marked visible,
+# even if the client has consentRequired. Mark only Clockify invocation.
+invoke_scope_id="$(jq -er '[.[]|select(.name=="clockify:invoke")] | if length==1 then .[0].id else error("Expected one Clockify invocation scope") end' <<< "$available_scopes")"
+invoke_scope_url="$realm/client-scopes/$invoke_scope_id"
+invoke_scope="$(admin "$invoke_scope_url")"
+if ! jq -e '.attributes["display.on.consent.screen"] == "true"' <<< "$invoke_scope" >/dev/null; then
+  jq -c '.attributes["display.on.consent.screen"]="true" | .attributes["consent.screen.text"]="Connect to Clockify using your saved account credential"' <<< "$invoke_scope" |
+    admin -X PUT --data @- "$invoke_scope_url" >/dev/null
+fi
+admin "$invoke_scope_url" | jq -e '.name=="clockify:invoke" and .attributes["display.on.consent.screen"]=="true"' >/dev/null
+for required in basic clockify:invoke; do
+  scope_id="$(jq -er --arg name "$required" '[.[]|select(.name==$name)] | if length==1 then .[0].id else error("Expected one managed scope") end' <<< "$available_scopes")"
+  admin -X PUT "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
+done
+# Keycloak may attach realm defaults to newly created clients. Remove them
+# only from this exact managed profile before the ingress can start.
+defaults="$(admin "$realm/clients/$public_id/default-client-scopes")"
+while IFS= read -r scope_id; do
+  admin -X DELETE "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
+done < <(jq -r '.[]|select(.name!="basic" and .name!="clockify:invoke")|.id' <<< "$defaults")
+optional="$(admin "$realm/clients/$public_id/optional-client-scopes")"
+while IFS= read -r scope_id; do
+  admin -X DELETE "$realm/clients/$public_id/optional-client-scopes/$scope_id" >/dev/null
+done < <(jq -r '.[]|.id' <<< "$optional")
+admin "$realm/clients/$public_id/default-client-scopes" |
+  jq -e 'map(.name) | sort == ["basic","clockify:invoke"]' >/dev/null
+admin "$realm/clients/$public_id/optional-client-scopes" | jq -e 'length == 0' >/dev/null
+admin "$realm/clients/$public_id/protocol-mappers/models" | jq -e --arg resource "$resource" '
+  (map(select(.protocolMapper=="oidc-audience-mapper")|.config["included.custom.audience"]) | sort)
+    == ([$resource,"gateway-resource"] | sort)
+  and any(.[]; .name=="gateway-subject" and .config["introspection.token.claim"]=="true")
+' >/dev/null
+echo "Verified ChatGPT public client: Clockify scope, exact callback, consent, and S256."

@@ -3,6 +3,7 @@ mod clockify_fixture;
 mod vault;
 mod portal;
 mod sessions;
+mod client_registration;
 
 use axum::{
     body::{to_bytes, Body},
@@ -288,7 +289,7 @@ async fn bundled_oauth_metadata(State(app): State<Arc<App>>) -> Response {
     }
     let issuer = app.cfg.issuer.as_str();
     let base = issuer.trim_end_matches('/');
-    no_store(Json(json!({
+    let mut discovery = json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{base}/protocol/openid-connect/auth"),
         "token_endpoint": format!("{base}/protocol/openid-connect/token"),
@@ -296,8 +297,15 @@ async fn bundled_oauth_metadata(State(app): State<Arc<App>>) -> Response {
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": true,
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
-    })).into_response())
+    });
+    if client_registration::available(&app) {
+        let registration = format!("{}/oauth/register", app.cfg.public_base.as_str().trim_end_matches('/'));
+        discovery["registration_endpoint"] = json!(registration);
+        discovery["token_endpoint_auth_methods_supported"] = json!(["none", "client_secret_basic", "client_secret_post"]);
+    }
+    no_store(Json(discovery).into_response())
 }
 
 async fn metadata(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
@@ -558,6 +566,7 @@ async fn main() -> Result<(), Error> {
         .route("/account/session", get(portal::session))
         .route("/account/logout", axum::routing::post(portal::logout))
         .route("/account/portal/integrations/{id}/credential", any(portal::credential))
+        .route("/oauth/register", axum::routing::post(client_registration::register).layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/healthz", get(|| async { "ok" }))
         .route("/integrations", get(catalog))
         .route("/.well-known/oauth-authorization-server/auth/realms/mcp", get(bundled_oauth_metadata))
