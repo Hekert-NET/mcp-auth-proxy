@@ -23,7 +23,7 @@ curl -fsS --max-time 20 "$transport_origin$metadata" | jq -e \
 
 curl -fsS --max-time 20 "$transport_origin/.well-known/oauth-authorization-server/auth/realms/mcp" | jq -e \
   --arg issuer "$issuer" \
-  '.issuer == $issuer
+  '.issuer == $issuer and (has("registration_endpoint") | not)
   and .authorization_endpoint == ($issuer + "/protocol/openid-connect/auth")
   and .token_endpoint == ($issuer + "/protocol/openid-connect/token")
   and (.code_challenge_methods_supported | index("S256") != null)
