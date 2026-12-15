@@ -76,7 +76,7 @@ fn harden(mut r:Response)->Response{
     let h=r.headers_mut();
     for (n,v) in [
         ("cache-control","no-store"),
-        ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"),
+        ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://chatgpt.com"),
         ("referrer-policy","no-referrer"),("x-content-type-options","nosniff"),("x-frame-options","DENY")
     ]{h.insert(n,HeaderValue::from_static(v));}
     r
