@@ -4,7 +4,28 @@ export MCP_TAG=smoke
 export HNET_PUBLISH=127.0.0.1:18080
 export HNET_PUBLIC_URL=https://localhost:18443
 export COMPOSE_PROJECT_NAME=mcp-smoke-${GITHUB_RUN_ID:-$$}
-cleanup(){ local rc=$?; if [[ "$rc" != 0 ]]; then docker compose logs --tail 30 ingress mcp-auth-proxy identity-init >&2 || true; fi; docker compose down -v --remove-orphans >/dev/null 2>&1 || true; }
+vault_diagnostics() {
+  local service id
+  for service in openbao vault-manager; do
+    id="$(docker compose ps -a -q "$service" 2>/dev/null)" || continue
+    if [[ -z "$id" ]]; then
+      printf '%s: container not created\n' "$service"
+      continue
+    fi
+    printf '%s: ' "$service"
+    # Allowlist runtime fields only: no Env, health command/output, or vault logs.
+    docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}{{with .State.Health}} health={{.Status}} failing_streak={{.FailingStreak}}{{range .Log}}{{printf "\n"}}health_probe start={{.Start}} end={{.End}} exit={{.ExitCode}}{{end}}{{end}}' "$id" || true
+  done
+}
+cleanup() {
+  local rc=$?
+  if [[ "$rc" != 0 ]]; then
+    vault_diagnostics >&2 || true
+    docker compose logs --tail 30 ingress mcp-auth-proxy identity-init >&2 || true
+  fi
+  docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+  return "$rc"
+}
 trap cleanup EXIT
 # Reuse the image already built by the current CI job.
 if docker image inspect gateway-check >/dev/null 2>&1; then docker tag gateway-check mcp-auth-proxy:smoke; else docker tag mcp-auth-proxy:ci mcp-auth-proxy:smoke; fi
