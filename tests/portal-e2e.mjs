@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {randomBytes} from 'node:crypto';
+import {randomBytes, createHash} from 'node:crypto';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE);
 const origin='https://localhost:18443';
 const endpoint='/account/portal/integrations/clockify/credential';
@@ -119,6 +119,60 @@ try{
   assert.equal((await api(page,'DELETE')).status,204);
   assert.deepEqual(await api(page),{status:200,body:{connected:false}});
   assert.deepEqual(await api(b.page),{status:200,body:{connected:true}});
+
+  // Local browser only. The real ChatGPT callback is intercepted and never contacted.
+  const callback='https://chatgpt.com/connector_platform_oauth_redirect';
+  const issuer=origin+'/auth/realms/mcp';
+  const registration=await page.request.post(origin+'/oauth/register',{data:{
+    redirect_uris:[callback], response_types:['code'],
+    grant_types:['authorization_code','refresh_token'], token_endpoint_auth_method:'none'
+  }});
+  assert.equal(registration.status(),201);
+  const registered=await registration.json();
+  assert.ok(typeof registered.client_id==='string' && !registered.client_secret);
+  const verifier=randomBytes(48).toString('base64url');
+  const state=randomBytes(24).toString('base64url');
+  const auth=new URL(issuer+'/protocol/openid-connect/auth');
+  auth.search=new URLSearchParams({response_type:'code',client_id:registered.client_id,redirect_uri:callback,
+    scope:'openid clockify:invoke',resource:origin+'/clockify',state,prompt:'consent',
+    code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
+  let callbackHit;
+  await page.route(callback+'**',async route=>{
+    callbackHit=new URL(route.request().url());
+    await route.fulfill({status:200,body:'Local CI callback captured'});
+  });
+  let phase='authorization';
+  try {
+    await page.goto(auth.href);
+    phase='consent';
+    await page.locator('#kc-oauth-form [name="accept"], #kc-login').first().waitFor({timeout:15000});
+    const consent=page.locator('#kc-oauth-form [name="accept"]');
+    await consent.click({timeout:10000});
+    await page.getByText('Local CI callback captured').waitFor({timeout:15000});
+    phase='callback';
+    if (!callbackHit || callbackHit.searchParams.get('state')!==state ||
+        callbackHit.searchParams.get('iss')!==issuer || !callbackHit.searchParams.get('code')) throw new Error();
+    phase='token exchange';
+    const exchanged=await page.request.post(issuer+'/protocol/openid-connect/token',{form:{
+      grant_type:'authorization_code',client_id:registered.client_id,redirect_uri:callback,
+      code:callbackHit.searchParams.get('code'),code_verifier:verifier,resource:origin+'/clockify'
+    }});
+    if (exchanged.status()!==200) throw new Error('HTTP '+exchanged.status());
+    const tokens=await exchanged.json();
+    if (typeof tokens.access_token!=='string') throw new Error();
+    const headers={Authorization:'Bearer '+tokens.access_token};
+    phase='audience and scope enforcement';
+    const clockify=await page.request.get(origin+'/clockify',{headers});
+    // This user removed their key above; reaching the credential check proves
+    // gateway authorization without sending any data to real Clockify.
+    if (clockify.status()!==403 || await clockify.text()!=='Configure your integration credential first') throw new Error();
+    const portal=await page.request.get(origin+'/account/integrations/clockify/credential',{headers});
+    if (portal.status()!==401) throw new Error('HTTP '+portal.status());
+    console.log('Automatic OAuth registration, consent, S256, callback and resource isolation passed.');
+  } catch {
+    // Never print Playwright call logs, query strings, tokens, or the verifier.
+    throw new Error('Automatic Clockify browser flow failed at '+phase);
+  }
   await next.close();await b.ctx.close();
   console.log('Real registration, login, credential persistence, delete and user isolation passed.');
 }finally{
