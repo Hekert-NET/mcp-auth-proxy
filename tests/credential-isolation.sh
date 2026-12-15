@@ -22,6 +22,8 @@ api --data '{"type":"transit"}' http://127.0.0.1:18200/v1/sys/mounts/transit >/d
 api --data '{"type":"aes256-gcm96","derived":true,"exportable":false,"allow_plaintext_backup":false}' http://127.0.0.1:18200/v1/transit/keys/mcp-credentials >/dev/null
 jq -Rs '{policy:.}' config/openbao-policy.hcl | api --data @- http://127.0.0.1:18200/v1/sys/policies/acl/gateway >/dev/null
 api --data '{"id":"ci-runtime-token","policies":["gateway"],"no_default_policy":true,"ttl":"15m"}' http://127.0.0.1:18200/v1/auth/token/create >/dev/null
-CI_TEST_DATABASE_URL='postgresql://gateway:ci-runtime-only@127.0.0.1:15432/gateway?sslmode=disable' \
-CI_TEST_BAO_URL='http://127.0.0.1:18200' CI_TEST_BAO_TOKEN='ci-runtime-token' \
+export CI_TEST_DATABASE_URL='postgresql://gateway:ci-runtime-only@127.0.0.1:15432/gateway?sslmode=disable'
+export CI_TEST_BAO_URL='http://127.0.0.1:18200' CI_TEST_BAO_TOKEN='ci-runtime-token'
 cargo +stable test two_user_credential_isolation -- --ignored --nocapture
+
+cargo +stable test authorized_clockify_gateway_to_mock -- --ignored --nocapture
