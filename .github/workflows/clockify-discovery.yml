@@ -1,0 +1,29 @@
+name: Clockify discovery smoke (no deploy)
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/**"
+      - "stack/**"
+      - "tests/clockify-*"
+      - "tests/stack-smoke.sh"
+      - "compose.yaml"
+      - "Dockerfile"
+      - ".github/workflows/clockify-discovery.yml"
+permissions:
+  contents: read
+concurrency:
+  group: clockify-discovery-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  discovery:
+    if: "!github.event.pull_request.draft"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: docker build --tag gateway-check .
+      - run: bash tests/stack-smoke.sh
