@@ -137,9 +137,13 @@ try{
     scope:'openid clockify:invoke',resource:origin+'/clockify',state,prompt:'consent',
     code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
   let callbackHit;
-  await page.route(callback+'**',async route=>{
-    callbackHit=new URL(route.request().url());
-    await route.fulfill({status:200,body:'Local CI callback captured'});
+  const callbackURL=new URL(callback);
+  await page.context().route(url=>url.origin===callbackURL.origin,async route=>{
+    const incoming=new URL(route.request().url());
+    if (incoming.pathname===callbackURL.pathname) {
+      callbackHit=incoming;
+      await route.fulfill({status:200,contentType:'text/html',body:'<main id="ci-callback">Local CI callback captured</main>'});
+    } else await route.abort();
   });
   let phase='authorization';
   let lastStatus=0;
@@ -153,7 +157,7 @@ try{
     // Do not match the same #kc-login ID on the separate sign-in form.
     const consent=page.locator('form [name="accept"]').first();
     const login=page.locator('form input[name="password"]').first();
-    const ready=consent.or(login).or(page.getByText('Local CI callback captured')).first();
+    const ready=consent.or(login).or(page.locator('#ci-callback')).first();
     await ready.waitFor({timeout:15000});
     if (callbackHit) {
       const error=callbackHit.searchParams.get('error');
@@ -168,7 +172,7 @@ try{
     }
     phase='consent';
     await consent.click({timeout:15000});
-    await page.getByText('Local CI callback captured').waitFor({timeout:15000});
+    await page.locator('#ci-callback').waitFor({timeout:15000});
     phase='callback';
     if (!callbackHit || callbackHit.searchParams.get('state')!==state ||
         callbackHit.searchParams.get('iss')!==issuer || !callbackHit.searchParams.get('code')) throw new Error();
@@ -192,6 +196,11 @@ try{
   } catch {
     // Never print Playwright call logs, query strings, tokens, or the verifier.
     const where=new URL(page.url());
+    if (callbackHit || where.origin===callbackURL.origin) {
+      const query=(callbackHit||where).searchParams;
+      const error=query.get('error');
+      callbackError=knownErrors.has(error)?error:(query.has('code')?'code_without_observed_consent':(error?'other_oauth_error':'no_code_or_error'));
+    }
     const location=where.origin===origin
       ? (where.pathname.includes('/login-actions/')?'identity action':'identity authorization')
       : (where.origin==='https://chatgpt.com'?'intercepted callback':'other');
