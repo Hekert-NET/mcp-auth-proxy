@@ -89,10 +89,19 @@ if ! jq -e '.attributes["display.on.consent.screen"] == "true"' <<< "$invoke_sco
     admin -X PUT --data @- "$invoke_scope_url" >/dev/null
 fi
 admin "$invoke_scope_url" | jq -e '.name=="clockify:invoke" and .attributes["display.on.consent.screen"]=="true"' >/dev/null
-for required in basic clockify:invoke; do
-  scope_id="$(jq -er --arg name "$required" '[.[]|select(.name==$name)] | if length==1 then .[0].id else error("Expected one managed scope") end' <<< "$available_scopes")"
-  admin -X PUT "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
-done
+# Older imported realms may predate Keycloak's built-in basic scope. Our
+# own subject mapper is present for the public client, so basic is optional.
+admin -X PUT "$realm/clients/$public_id/default-client-scopes/$invoke_scope_id" >/dev/null
+basic_scope_id="$(jq -r '[.[]|select(.name=="basic")] | if length==1 then .[0].id elif length==0 then empty else error("Ambiguous Keycloak basic scope") end' <<< "$available_scopes")"
+if [[ -n "$basic_scope_id" ]]; then
+  admin -X PUT "$realm/clients/$public_id/default-client-scopes/$basic_scope_id" >/dev/null
+else
+  echo "Keycloak realm has no basic scope; using the managed Clockify subject mapper."
+fi
+public_mapper_path="$realm/clients/$public_id/protocol-mappers/models"
+subject_mapper_id="$(admin "$public_mapper_path" | jq -er '[.[]|select(.name=="gateway-subject" and .protocolMapper=="oidc-sub-mapper")] | if length==1 then .[0].id else error("Expected one managed Clockify subject mapper") end')"
+jq -c --arg id "$subject_mapper_id" '.+{id:$id} | .config["id.token.claim"]="true"' <<< "$mapper" |
+  admin -X PUT --data @- "$public_mapper_path/$subject_mapper_id" >/dev/null
 # Keycloak may attach realm defaults to newly created clients. Remove them
 # only from this exact managed profile before the ingress can start.
 defaults="$(admin "$realm/clients/$public_id/default-client-scopes")"
@@ -104,11 +113,11 @@ while IFS= read -r scope_id; do
   admin -X DELETE "$realm/clients/$public_id/optional-client-scopes/$scope_id" >/dev/null
 done < <(jq -r '.[]|.id' <<< "$optional")
 admin "$realm/clients/$public_id/default-client-scopes" |
-  jq -e 'map(.name) | sort == ["basic","clockify:invoke"]' >/dev/null
+  jq -e --arg basic "$basic_scope_id" 'map(.name) | sort == (if $basic=="" then ["clockify:invoke"] else ["basic","clockify:invoke"] end)' >/dev/null
 admin "$realm/clients/$public_id/optional-client-scopes" | jq -e 'length == 0' >/dev/null
 admin "$realm/clients/$public_id/protocol-mappers/models" | jq -e --arg resource "$resource" '
   (map(select(.protocolMapper=="oidc-audience-mapper")|.config["included.custom.audience"]) | sort)
     == ([$resource,"gateway-resource"] | sort)
-  and any(.[]; .name=="gateway-subject" and .config["introspection.token.claim"]=="true")
+  and any(.[]; .name=="gateway-subject" and .config["access.token.claim"]=="true" and .config["introspection.token.claim"]=="true" and .config["id.token.claim"]=="true")
 ' >/dev/null
 echo "Verified ChatGPT public client: Clockify scope, exact callback, consent, and S256."
