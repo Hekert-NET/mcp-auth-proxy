@@ -50,7 +50,10 @@ pub async fn register(
     ).collect();
     let selected = match req.scope.as_deref() {
         Some(scope) => {
-            let requested: Vec<_> = scope.split_ascii_whitespace().filter(|s| *s != "openid").collect();
+            // ChatGPT adds the standard openid and offline_access scopes to the
+            // integration scope; Keycloak allows exactly these on the profile.
+            let requested: Vec<_> = scope.split_ascii_whitespace()
+                .filter(|s| *s != "openid" && *s != "offline_access").collect();
             enabled.iter().find(|(_, allowed)| requested.as_slice() == [*allowed])
         },
         None if enabled.len() == 1 => enabled.first(),
