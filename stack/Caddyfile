@@ -71,6 +71,21 @@ http://:8080 {
 		@private_auth path /auth /auth/*
 		respond @private_auth 404
 
+		handle /oauth/register {
+			route {
+				rate_limit {
+					zone public_client_registration {
+						key {http.request.remote.host}
+						window 1m
+						events 30
+					}
+				}
+				reverse_proxy mcp-auth-proxy:8080 {
+					import upstream_settings
+				}
+			}
+		}
+
 		handle {
 			reverse_proxy mcp-auth-proxy:8080 {
 				import upstream_settings
