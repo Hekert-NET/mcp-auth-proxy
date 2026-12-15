@@ -1,0 +1,64 @@
+name: Verify release candidate (Test)
+on:
+  push:
+    branches: [test]
+    paths-ignore: ['.hnet-deploy-request']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: release-test
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.ref == 'refs/heads/test' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch candidate from successful Develop build
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fingerprint=$(bash scripts/release-fingerprint.sh)
+          match=$(bash scripts/find-release-artifact.sh candidate "$fingerprint" "$GITHUB_SHA")
+          id=$(jq -er .id <<< "$match")
+          run=$(jq -er .run <<< "$match")
+          sha=$(jq -er .sha <<< "$match")
+          bash scripts/download-release-artifact.sh "$id" candidate
+          (cd candidate && sha256sum --strict -c SHA256SUMS)
+          jq -e --arg fingerprint "$fingerprint" --arg sha "$sha" '.fingerprint==$fingerprint and .revision==$sha' candidate/release.json >/dev/null
+          docker load -i candidate/images.tar.gz
+          image=$(docker image inspect mcp-auth-proxy:candidate --format '{{.Id}}')
+          test "$image" = "$(jq -er .image candidate/release.json)"
+          test "$(docker image inspect mcp-auth-proxy:candidate --format '{{index .Config.Labels "net.hekert.source-fingerprint"}}')" = "$fingerprint"
+          tar -xOzf candidate/bundle.tar.gz compose.yaml | cmp - compose.yaml
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Run full Compose and browser tests on the candidate
+        run: |
+          set -euo pipefail
+          docker tag mcp-auth-proxy:candidate gateway-check
+          PORTAL_BROWSER_TEST=1 bash tests/stack-smoke.sh
+      - name: Record exactly which candidate passed
+        env:
+          FINGERPRINT: ${{ steps.candidate.outputs.fingerprint }}
+          CANDIDATE_ID: ${{ steps.candidate.outputs.id }}
+          CANDIDATE_RUN: ${{ steps.candidate.outputs.run }}
+        run: |
+          set -euo pipefail
+          mkdir tested
+          jq -n --arg fingerprint "$FINGERPRINT" --argjson candidate "$CANDIDATE_ID" --argjson run "$CANDIDATE_RUN" --arg sha "$GITHUB_SHA" --arg image "$(jq -er .image candidate/release.json)" '{fingerprint:$fingerprint,candidate:$candidate,run:$run,test_revision:$sha,image:$image}' > tested/tested.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tested-${{ steps.candidate.outputs.fingerprint }}
+          path: tested/tested.json
+          if-no-files-found: error
+          retention-days: 30
