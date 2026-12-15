@@ -4,5 +4,9 @@ name = "Clockify"
 enabled = true
 
 [upstream]
-url = "https://api.clockify.me/mcp-server/mcp"
+# Built-in Clockify tools on the Clockify REST API (time, expenses, kilometres,
+# reports). Clockify's hosted MCP server has no expense or mileage tools.
+native = "clockify"
+url = "https://api.clockify.me/api/v1"
+reports = "https://reports.api.clockify.me/v1"
 header = "x-api-key"

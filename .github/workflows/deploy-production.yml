@@ -16,6 +16,7 @@ on:
         type: string
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: hnet-deploy-${{ inputs.environment || 'production' }}
   cancel-in-progress: false
@@ -24,7 +25,8 @@ jobs:
   verify:
     if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Includes waiting for a still-running Test verification of this source.
+    timeout-minutes: 50
     outputs:
       source: ${{ steps.version.outputs.source }}
       version: ${{ steps.version.outputs.version }}
@@ -53,23 +55,56 @@ jobs:
           git checkout --detach "$source"
           echo "source=$source" >> "$GITHUB_OUTPUT"
           echo "version=$REQUESTED" >> "$GITHUB_OUTPUT"
-      - name: Build once and verify selected source
+      - name: Retrieve the tested release candidate (no rebuild)
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           SOURCE_SHA: ${{ steps.version.outputs.source }}
         run: |
           set -euo pipefail
-          cargo test --all-targets
-          cargo clippy --all-targets
-          docker build --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$SOURCE_SHA" -t "mcp-auth-proxy:$VERSION" .
-          docker tag "mcp-auth-proxy:$VERSION" gateway-check
-          bash tests/credential-isolation.sh
-          PORTAL_BROWSER_TEST=1 bash tests/stack-smoke.sh
+          fingerprint=$(bash scripts/release-fingerprint.sh)
+          # Develop environments may deploy the built candidate; Test and Main
+          # must use the exact candidate which passed the full Test workflow.
+          if [[ "$GITHUB_REF" == refs/heads/develop ]]; then
+            match=$(bash scripts/find-release-artifact.sh candidate "$fingerprint" "$SOURCE_SHA")
+            id=$(jq -er .id <<< "$match")
+            run=$(jq -er .run <<< "$match")
+          else
+            match=$(bash scripts/find-release-artifact.sh tested "$fingerprint" "$SOURCE_SHA")
+            bash scripts/download-release-artifact.sh "$(jq -er .id <<< "$match")" tested
+            jq -e --arg fingerprint "$fingerprint" --arg sha "$(jq -er .sha <<< "$match")" '.fingerprint==$fingerprint and .test_revision==$sha' tested/tested.json >/dev/null
+            id=$(jq -er .candidate tested/tested.json)
+            run=$(jq -er .run tested/tested.json)
+          fi
+          [[ "$id" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]]
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+          jq -e '.path==".github/workflows/release-develop.yml" and .head_branch=="develop" and .conclusion=="success" and (.event=="push" or .event=="workflow_dispatch") and .actor.login=="KevinHekert" and .head_repository.full_name=="Hekert-NET/mcp-auth-proxy"' <<< "$info" >/dev/null
+          build_sha=$(jq -er .head_sha <<< "$info")
+          git merge-base --is-ancestor "$build_sha" "$SOURCE_SHA"
+          artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id")
+          jq -e --arg name "candidate-$fingerprint" --argjson run "$run" '.name==$name and .expired==false and .workflow_run.id==$run' <<< "$artifact" >/dev/null
+          bash scripts/download-release-artifact.sh "$id" candidate
+          (cd candidate && sha256sum --strict -c SHA256SUMS)
+          jq -e --arg fingerprint "$fingerprint" --arg sha "$build_sha" '.fingerprint==$fingerprint and .revision==$sha' candidate/release.json >/dev/null
+          if [[ -f tested/tested.json ]]; then
+            test "$(jq -er .image tested/tested.json)" = "$(jq -er .image candidate/release.json)"
+          fi
+          docker load -i candidate/images.tar.gz
+          test "$(docker image inspect mcp-auth-proxy:candidate --format '{{.Id}}')" = "$(jq -er .image candidate/release.json)"
+          test "$(docker image inspect mcp-auth-proxy:candidate --format '{{index .Config.Labels "net.hekert.source-fingerprint"}}')" = "$fingerprint"
+          tar -xOzf candidate/bundle.tar.gz compose.yaml | cmp - compose.yaml
+          # HNetManager requires its target commit/tag in the OCI version label.
+          # This metadata-only image contains the identical application layers.
+          printf 'FROM mcp-auth-proxy:candidate\nLABEL org.opencontainers.image.version="%s" org.opencontainers.image.revision="%s"\n' "$VERSION" "$SOURCE_SHA" > "$RUNNER_TEMP/Dockerfile.metadata"
+          docker build --pull=false -f "$RUNNER_TEMP/Dockerfile.metadata" -t "mcp-auth-proxy:$VERSION" "$RUNNER_TEMP"
+          original=$(docker image inspect mcp-auth-proxy:candidate --format '{{json .RootFS.Layers}}')
+          target=$(docker image inspect "mcp-auth-proxy:$VERSION" --format '{{json .RootFS.Layers}}')
+          test "$original" = "$target"
           mkdir verified-bundle
           docker save "mcp-auth-proxy:$VERSION" | gzip -1 > verified-bundle/images.tar.gz
-          tar -czf verified-bundle/bundle.tar.gz compose.yaml
+          cp candidate/bundle.tar.gz verified-bundle/bundle.tar.gz
           (cd verified-bundle && sha256sum images.tar.gz bundle.tar.gz > SHA256SUMS)
-      - name: Preserve the exact tested deployment bundle
+      - name: Preserve the verified deployment bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: verified-deploy-${{ github.run_id }}-${{ github.run_attempt }}
@@ -80,7 +115,7 @@ jobs:
 
   deploy:
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ inputs.environment || 'production' }}
     timeout-minutes: 45
     env:
