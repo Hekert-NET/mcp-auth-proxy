@@ -1,3 +1,7 @@
+FROM caddy:2.11.9-builder-alpine AS caddy-build
+RUN CGO_ENABLED=0 xcaddy build v2.11.9 --output /usr/bin/caddy \
+    --with github.com/mholt/caddy-ratelimit@5625512f24f6f59d6f64fb3aafe5eecff0b286db
+
 FROM node:22-bookworm-slim AS portal-build
 WORKDIR /portal
 COPY portal/package.json portal/build.mjs ./
@@ -15,6 +19,7 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq openssl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 mcpgateway && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin mcpgateway
+COPY --from=caddy-build /usr/bin/caddy /usr/local/bin/caddy
 COPY --from=build /src/target/release/mcp-auth-proxy /usr/local/bin/mcp-auth-proxy
 COPY integrations /app/integrations
 COPY stack /app/stack
