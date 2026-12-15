@@ -61,4 +61,48 @@ function App(){
  {message&&<p role="status">{message}</p>}
  <footer><details><summary>Security & privacy</summary><p>Credentials are encrypted at rest but decrypted by the gateway when needed. Privileged infrastructure operators are still trusted. Signing out closes the gateway session, not the identity provider session.</p></details><p>Development preview · Do not enter real credentials in an unreviewed deployment.</p></footer></>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+type Connect={integration:{id:string;name:string};signed_in:boolean;saved:boolean};
+function Steps({step}:{step:1|2}){
+ return <ol className="steps" aria-label="Progress">
+  <li className={step===1?'current':'done'}>Account</li>
+  <li className={step===2?'current':''}>API key</li>
+  <li>Connect</li>
+ </ol>;
+}
+function Cancel({busy}:{busy?:boolean}){
+ return <form method="post" action="/oauth/cancel" className="cancel"><button type="submit" className="secondary" disabled={busy}>Cancel connection</button></form>;
+}
+function Wizard(){
+ const [state,setState]=useState<'loading'|'none'|'error'|'ready'>('loading'),[info,setInfo]=useState<Connect>(),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const key=useRef<HTMLInputElement>(null);
+ async function load(){setState('loading');try{const r=await api('/account/connect/state');if(r.status===404){setState('none');return;}if(!r.ok)throw Error();const v:Connect=await r.json();
+  if(v.signed_in&&v.saved){window.location.assign('/oauth/continue');return;}setInfo(v);setState('ready');}catch{setState('error');}}
+ useEffect(()=>{void load();},[]);
+ async function save(e:React.FormEvent){e.preventDefault();if(!info||!key.current?.value||busy)return;const value=key.current.value;key.current.value='';setBusy(true);setMessage('');
+  try{const r=await api('/account/portal/integrations/'+encodeURIComponent(info.integration.id)+'/credential','PUT',{value});
+   if(r.status===401){setMessage('Your sign-in expired. Sign in again to continue.');setInfo({...info,signed_in:false});return;}
+   if(!r.ok)throw Error();setMessage('Saved. Connecting…');window.location.assign('/oauth/continue');}
+  catch{setMessage('Could not save. Enter your key to try again.');}finally{setBusy(false);}}
+ const name=info?.integration.name||'your integration';
+ const help=info?details[info.integration.id]?.help:undefined;
+ return <><header className="brand"><div className="brand-name"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></div></header>
+ <section className="heading"><h1>Connect ChatGPT{info?' to '+name:''}</h1><p>Two quick steps. ChatGPT only gets access once both are done.</p></section>
+ {state==='loading'&&<p role="status">Loading…</p>}
+ {state==='error'&&<article className="login"><p>Something went wrong.</p><button onClick={load}>Try again</button></article>}
+ {state==='none'&&<article className="login"><h2>No connection in progress</h2><p>This page expired or was opened directly. Start the connection again from ChatGPT.</p><a className="button secondary" href="/account">Go to my account</a></article>}
+ {state==='ready'&&info&&!info.signed_in&&<article className="login wizard"><Steps step={1}/>
+  <h2>Do you have an account?</h2><p>Sign in with your MCP Gateway account. Use your <strong>username</strong>, not your email address.</p>
+  <div className="actions"><a className="button" href="/account/login">Yes, sign in →</a><a className="button secondary" href="/account/login?create=1">No, create an account</a></div>
+  <Cancel/></article>}
+ {state==='ready'&&info&&info.signed_in&&<article className="login wizard"><Steps step={2}/>
+  <h2>Add your {name} API key</h2><p>ChatGPT uses this key to work in {name} on your behalf. It is stored encrypted and never shown again.</p>
+  <form autoComplete="off" onSubmit={save}>
+   <label htmlFor="wizard-key">{name} API key</label><input id="wizard-key" ref={key} type="password" autoComplete="new-password" spellCheck={false} required maxLength={4096} autoFocus/>
+   {help&&<a className="help" href={help} target="_blank" rel="noreferrer">Where do I find my API key? ↗</a>}
+   <div className="actions"><button disabled={busy}>{busy?'Saving…':'Save & connect →'}</button></div>
+  </form>
+  <Cancel busy={busy}/>
+  <p className="hint">Without a key the connection cannot work, so cancelling tells ChatGPT not to create it.</p></article>}
+ {message&&<p role="status" className="hint">{message}</p>}</>;
+}
+createRoot(document.getElementById('root')!).render(window.location.pathname==='/account/connect'?<Wizard/>:<App/>);

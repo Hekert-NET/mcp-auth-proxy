@@ -61,6 +61,7 @@ async fn authorized_clockify_gateway_to_mock() {
         upstream: Url::parse(&format!("{peers}/clockify")).unwrap(),
         scope: "clockify:invoke".into(), credential_scope: "clockify:credentials".into(),
         api_header: HeaderName::from_static("x-api-key"),
+        native: None, instructions: String::new(),
         challenge: HeaderValue::from_static("Bearer"), name: "Clockify".into(), allowed_tools: None,
     };
     let app = Arc::new(App {

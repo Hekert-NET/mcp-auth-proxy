@@ -10,6 +10,14 @@ description: Help een gebruiker zijn Clockify-werkruimte via MCP te verbinden en
 - Bij een serverversie met automatische OAuth-registratie: kies **Verbinden**, log in bij de geverifieerde provider en bevestig het gevraagde recht. Meld een ontbrekende registratieoptie of een fout; vraag nooit om een client secret, wachtwoord, API-sleutel of token in chat. De Clockify API-sleutel hoort alleen in het beveiligde accountportaal, niet in een OAuth-clientveld. Claim nooit dat de verbinding al werkt zonder teruggelezen resultaat.
 - Inspecteer na het verbinden de werkelijke tools en gebruik alleen functies die de connector daadwerkelijk aanbiedt. API-documentatie, mocktests en zichtbare menu’s bewijzen geen live bevoegdheid. Controleer werkruimte, account en rechten; een Clockify-login geeft geen toestemming voor een andere applicatie.
 
+## Beschikbare tools (mcp.hekert.net)
+- Opzoeken: `clockify_ophalen` (werkruimtes, projecten, taken, clients, gebruikers, expensecategorieën, tags). Standaard geldt de actieve werkruimte; een andere werkruimte geef je mee met `werkruimte_id`.
+- Uren: `clockify_tijd_boeken`, `clockify_tijd_ophalen`, `clockify_tijd_omschrijven`, `clockify_tijd_inkorten`, `clockify_tijd_verwijderen`. Tijden in Nederlandse tijd (JJJJ-MM-DDTHH:MM).
+- Kilometers: `clockify_rit_boeken` met een kilometercategorie (unit km); heen en terug worden twee expenses, ieder omhoog afgerond op hele km. Geen routeberekening: vraag de afstand.
+- Declaraties: `clockify_expense_boeken` (bedrag, of hoeveelheid bij een categorie met tarief), `clockify_expenses_ophalen`, `clockify_expense_verwijderen`.
+- Rapporten: `clockify_rapport` (eigen uren per project/omschrijving/tag, zichtbare collega-uren, eigen expenses en unieke dagen).
+- Wijzigen of verwijderen vereist eerst lezen voor id en versie. Bonnen uploaden, indienen ter goedkeuring en facturen zijn niet beschikbaar.
+
 ## Lezen en boeken
 - Lees vóór boeken de juiste werkruimte, gebruiker, klant/project en zo nodig taak, categorie en tijdzone. Als er meerdere plausibele projecten overblijven, laat de gebruiker kiezen. Controleer datum, start/eindtijd of duur en eventuele declarabiliteit. Onderscheid werktijd van reis- en onkostenregistratie.
 - Gebruik voor hetzelfde verzoek één boeking per bedoelde regel. Controleer bestaande entries en gebruik een stabiele verzoekreferentie als de tool die ondersteunt. Lees ID en velden terug. Bij timeout of onduidelijke status: eerst lijst/record controleren, niet blind opnieuw posten. Meld een verschil of deelresultaat expliciet.

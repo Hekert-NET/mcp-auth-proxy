@@ -9,15 +9,20 @@ use tokio::sync::Mutex;
 
 const LOGIN: &str = "__Host-mcp_login";
 const SESSION: &str = "__Host-mcp_session";
+const CONNECT: &str = "__Host-mcp_connect";
+const CONNECT_TTL: u64 = 900;
 const CAPACITY: usize = 4096;
 struct Entry { secret: Zeroizing<String>, until: Instant }
+/// A ChatGPT authorization request parked while the wizard runs.
+struct Connect { query: String, integration: &'static str, state: Option<String>, until: Instant }
 #[derive(Default)]
-struct Store { pending: HashMap<String,Entry>, sessions: HashMap<String,Entry> }
+struct Store { pending: HashMap<String,Entry>, sessions: HashMap<String,Entry>, connects: HashMap<String,Connect> }
 impl Store {
     fn prune(&mut self) {
         let now=Instant::now();
         self.pending.retain(|_,v|v.until>now);
         self.sessions.retain(|_,v|v.until>now);
+        self.connects.retain(|_,v|v.until>now);
     }
 }
 pub struct Portal {
@@ -71,7 +76,7 @@ fn harden(mut r:Response)->Response{
     let h=r.headers_mut();
     for (n,v) in [
         ("cache-control","no-store"),
-        ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"),
+        ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://chatgpt.com"),
         ("referrer-policy","no-referrer"),("x-content-type-options","nosniff"),("x-frame-options","DENY")
     ]{h.insert(n,HeaderValue::from_static(v));}
     r
@@ -105,10 +110,16 @@ pub async fn asset(State(app):State<Arc<App>>,Path(a):Path<String>)->Response{
     let (mime,data)=match a.as_str(){"app.js"=>("text/javascript; charset=utf-8",&p.js),"app.css"=>("text/css; charset=utf-8",&p.css),_=>return error(StatusCode::NOT_FOUND)};
     harden(([(header::CONTENT_TYPE,mime)],data.clone()).into_response())
 }
-pub async fn login(State(app):State<Arc<App>>,h:HeaderMap)->Response{
+#[derive(Deserialize)]
+pub struct LoginQuery{create:Option<String>}
+pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQuery>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
     let state=random();let verifier=Zeroizing::new(random());
     let mut url=p.authorization.clone();
+    // Keycloak's registration entry point takes the same parameters as authorization.
+    if q.create.as_deref()==Some("1"){
+        if let Some(path)=url.path().strip_suffix("/auth").map(|b|format!("{b}/registrations")){url.set_path(&path);}
+    }
     url.query_pairs_mut().append_pair("response_type","code").append_pair("client_id",&p.client_id)
         .append_pair("redirect_uri",p.redirect.as_str()).append_pair("scope",&p.scope)
         .append_pair("resource",app.cfg.portal_resource.as_str()).append_pair("state",&state)
@@ -155,7 +166,8 @@ pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Call
         if s.sessions.len()>=CAPACITY{return error(StatusCode::SERVICE_UNAVAILABLE);}
         s.sessions.insert(id.clone(),Entry{secret:token,until:Instant::now()+Duration::from_secs(ttl)});
     }
-    let mut r=Redirect::to("/account").into_response();
+    let connecting=match cookie(&h,CONNECT){Some(c)=>p.store.lock().await.connects.contains_key(&c),None=>false};
+    let mut r=Redirect::to(if connecting{"/oauth/continue"}else{"/account"}).into_response();
     r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,"",0));r.headers_mut().append(header::SET_COOKIE,set_cookie(SESSION,&id,ttl));harden(r)
 }
 pub async fn session(State(app):State<Arc<App>>,h:HeaderMap)->Response{
@@ -186,6 +198,105 @@ pub async fn credential(State(app):State<Arc<App>>,Path(id):Path<String>,mut req
     req.headers_mut().insert(header::AUTHORIZATION,auth);
     harden(super::credentials(State(app),Path(id),req).await)
 }
+// ---- ChatGPT connect wizard -------------------------------------------------
+// ChatGPT's authorization request first lands here. The user signs in (or
+// registers), must have a saved integration credential, and only then is the
+// unchanged request forwarded to Keycloak for consent. Cancelling returns a
+// standard access_denied to ChatGPT, so no unusable connector is created.
+
+#[derive(Debug,PartialEq)]
+struct ParsedAuthorize{client_id:String,state:Option<String>}
+fn parse_authorize(query:&str)->Option<ParsedAuthorize>{
+    if query.is_empty()||query.len()>4096{return None;}
+    let (mut client,mut redirect,mut response,mut state)=(None,None,None,None);
+    let parsed=Url::parse(&format!("https://request.invalid/?{query}")).ok()?;
+    for (k,v) in parsed.query_pairs(){
+        let slot=match k.as_ref(){"client_id"=>&mut client,"redirect_uri"=>&mut redirect,"response_type"=>&mut response,"state"=>&mut state,_=>continue};
+        if slot.is_some(){return None;}
+        *slot=Some(v.into_owned());
+    }
+    if redirect.as_deref()!=Some(client_registration::CALLBACK)||response.as_deref()!=Some("code"){return None;}
+    if state.as_ref().is_some_and(|s|s.len()>1024){return None;}
+    Some(ParsedAuthorize{client_id:client?,state})
+}
+fn plain(status:StatusCode,text:&'static str)->Response{
+    harden((status,[(header::CONTENT_TYPE,"text/plain; charset=utf-8")],text).into_response())
+}
+fn clear_connect(mut r:Response)->Response{r.headers_mut().append(header::SET_COOKIE,set_cookie(CONNECT,"",0));r}
+/// Signed-in subject of the portal session, if any.
+async fn portal_subject(app:&App,p:&Portal,h:&HeaderMap)->Result<Option<String>,StatusCode>{
+    let Some(token)=session_token(p,h).await else{return Ok(None);};
+    let c=introspect(app,token.as_str()).await?;
+    let t=now().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((!permitted(app,&c,t).is_empty()).then_some(c.sub))
+}
+/// Decide the next wizard step for a parked request.
+async fn next_step(app:&App,p:&Portal,h:&HeaderMap,id:&str)->Response{
+    let parked={let mut s=p.store.lock().await;s.prune();s.connects.get(id).map(|c|(c.query.clone(),c.integration))};
+    let Some((query,integration))=parked else{return clear_connect(harden(Redirect::to("/account").into_response()));};
+    let sub=match portal_subject(app,p,h).await{Ok(s)=>s,Err(s)=>return error(s)};
+    let Some(sub)=sub else{return harden(Redirect::to("/account/connect").into_response());};
+    match app.vault.exists(app.cfg.issuer.as_str(),&sub,integration).await{
+        Ok(true)=>{
+            p.store.lock().await.connects.remove(id);
+            let mut url=p.authorization.clone();url.set_query(Some(&query));
+            clear_connect(harden(Redirect::to(url.as_str()).into_response()))
+        },
+        Ok(false)=>harden(Redirect::to("/account/connect").into_response()),
+        Err(_)=>error(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+pub async fn authorize(State(app):State<Arc<App>>,h:HeaderMap,uri:axum::http::Uri)->Response{
+    let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
+    let query=uri.query().unwrap_or("");
+    let parsed=parse_authorize(query);
+    let integration=parsed.as_ref().and_then(|a|client_registration::integration_for(&app,&a.client_id));
+    let (Some(parsed),Some(integration))=(parsed,integration)else{
+        return plain(StatusCode::BAD_REQUEST,"Invalid connection request. Start again from ChatGPT.");
+    };
+    let id=random();
+    {let mut s=p.store.lock().await;s.prune();
+        if let Some(old)=cookie(&h,CONNECT){s.connects.remove(&old);}
+        if s.connects.len()>=CAPACITY{return error(StatusCode::SERVICE_UNAVAILABLE);}
+        s.connects.insert(id.clone(),Connect{query:query.to_owned(),integration,state:parsed.state,until:Instant::now()+Duration::from_secs(CONNECT_TTL)});
+    }
+    let mut r=next_step(&app,p,&h,&id).await;
+    if !r.headers().get_all(header::SET_COOKIE).iter().any(|v|v.to_str().is_ok_and(|v|v.starts_with(&format!("{CONNECT}=;")))){
+        r.headers_mut().append(header::SET_COOKIE,set_cookie(CONNECT,&id,CONNECT_TTL));
+    }
+    r
+}
+pub async fn resume(State(app):State<Arc<App>>,h:HeaderMap)->Response{
+    let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
+    let Some(id)=cookie(&h,CONNECT)else{return harden(Redirect::to("/account").into_response());};
+    next_step(&app,p,&h,&id).await
+}
+pub async fn cancel(State(app):State<Arc<App>>,h:HeaderMap)->Response{
+    let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
+    // Plain HTML form post from the wizard page: require our exact Origin.
+    let mut origins=h.get_all(header::ORIGIN).iter();
+    if origins.next().and_then(|v|v.to_str().ok())!=Some(p.origin.as_str())||origins.next().is_some(){return error(StatusCode::FORBIDDEN);}
+    let parked=match cookie(&h,CONNECT){Some(id)=>p.store.lock().await.connects.remove(&id),None=>None};
+    let Some(parked)=parked else{return clear_connect(harden(Redirect::to("/account").into_response()));};
+    let Ok(mut url)=Url::parse(client_registration::CALLBACK)else{return error(StatusCode::INTERNAL_SERVER_ERROR);};
+    {let mut q=url.query_pairs_mut();
+        q.append_pair("error","access_denied")
+         .append_pair("error_description","Connection cancelled: a saved integration API key is required. Add it at /account and connect again.");
+        if let Some(state)=&parked.state{q.append_pair("state",state);}
+        q.append_pair("iss",app.cfg.issuer.as_str());}
+    clear_connect(harden(Redirect::to(url.as_str()).into_response()))
+}
+pub async fn connect_state(State(app):State<Arc<App>>,h:HeaderMap)->Response{
+    let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
+    if !protected(&p.origin,&h,&Method::GET){return error(StatusCode::FORBIDDEN);}
+    let integration=match cookie(&h,CONNECT){Some(id)=>{let mut s=p.store.lock().await;s.prune();s.connects.get(&id).map(|c|c.integration)},None=>None};
+    let Some(integration)=integration else{return error(StatusCode::NOT_FOUND);};
+    let Some(i)=app.cfg.integrations.get(integration)else{return error(StatusCode::NOT_FOUND);};
+    let sub=match portal_subject(&app,p,&h).await{Ok(s)=>s,Err(s)=>return error(s)};
+    let saved=match &sub{Some(sub)=>match app.vault.exists(app.cfg.issuer.as_str(),sub,integration).await{Ok(v)=>v,Err(_)=>return error(StatusCode::SERVICE_UNAVAILABLE)},None=>false};
+    harden(Json(json!({"integration":{"id":integration,"name":i.name},"signed_in":sub.is_some(),"saved":saved})).into_response())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -200,6 +311,17 @@ mod tests{
         h.insert(header::ORIGIN,HeaderValue::from_static("null"));assert!(!protected("https://mcp.example",&h,&Method::PUT));
         h.insert(header::ORIGIN,HeaderValue::from_static("https://evil.example"));assert!(!protected("https://mcp.example",&h,&Method::PUT));
         h.insert(header::ORIGIN,HeaderValue::from_static("https://mcp.example"));assert!(protected("https://mcp.example",&h,&Method::PUT));
+    }
+    #[test]fn authorize_request_is_bounded_to_the_chatgpt_callback(){
+        let mut u=Url::parse("https://x.invalid/").unwrap();u.query_pairs_mut().append_pair("cb",client_registration::CALLBACK);
+        let cb=u.query().unwrap().trim_start_matches("cb=").to_owned();
+        let ok=format!("response_type=code&client_id=clockify-chatgpt&redirect_uri={cb}&state=abc&scope=openid");
+        assert_eq!(parse_authorize(&ok),Some(ParsedAuthorize{client_id:"clockify-chatgpt".into(),state:Some("abc".into())}));
+        assert!(parse_authorize(&ok.replace(&cb,"https%3A%2F%2Fevil.example%2Fcb")).is_none());
+        assert!(parse_authorize(&format!("{ok}&client_id=other")).is_none());
+        assert!(parse_authorize(&ok.replace("response_type=code","response_type=token")).is_none());
+        assert!(parse_authorize(&format!("{ok}&x={}","a".repeat(5000))).is_none());
+        assert!(parse_authorize("").is_none());
     }
     #[test]fn expiry(){let mut s=Store::default();s.sessions.insert("old".into(),Entry{secret:Zeroizing::new("x".into()),until:Instant::now()});s.prune();assert!(s.sessions.is_empty());}
 }

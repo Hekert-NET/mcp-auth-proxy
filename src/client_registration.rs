@@ -7,6 +7,12 @@ use serde_json::json;
 pub const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
 const PROFILES: &[(&str, &str)] = &[("clockify", "clockify-chatgpt")];
 
+/// Integration served by a registered public profile, if that profile is enabled.
+pub fn integration_for(app: &App, client_id: &str) -> Option<&'static str> {
+    PROFILES.iter().find(|(id, client)| *client == client_id && app.cfg.integrations.contains_key(*id))
+        .map(|(id, _)| *id)
+}
+
 pub fn available(app: &App) -> bool {
     app.cfg.bundled && PROFILES.iter().any(|(id, _)| app.cfg.integrations.contains_key(*id))
 }
