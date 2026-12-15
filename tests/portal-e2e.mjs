@@ -20,13 +20,57 @@ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(1
 let browser;
 try{
   browser=await chromium.launch({headless:true});
+  // Report only named stages and numeric status codes. Query strings, DOM text,
+  // user input, cookies, tokens, and API keys must never be written to CI logs.
+  function observeAccountFlow(page) {
+    const seen = [];
+    const stage = path => {
+      if (path === '/account/callback') return 'portal callback';
+      if (path === '/account') return 'account page';
+      if (/\/login-actions\/registration$/.test(path)) return 'registration form';
+      if (/\/login-actions\/authenticate$/.test(path)) return 'sign-in form';
+      if (/\/login-actions\/required-action$/.test(path)) return 'identity required action';
+      if (/\/protocol\/openid-connect\/auth$/.test(path)) return 'identity authorization';
+      return 'other page';
+    };
+    page.on('response', r => {
+      if (r.request().isNavigationRequest()) {
+        seen.push(stage(new URL(r.url()).pathname) + ' ' + r.request().method() + ' HTTP ' + r.status());
+        if (seen.length > 12) seen.shift();
+      }
+    });
+    return async function waitForPortal(label) {
+      try {
+        await page.getByRole('heading', {name:'My integrations'}).waitFor({timeout:30000});
+        if (new URL(page.url()).pathname !== '/account') throw new Error();
+      } catch {
+        const registration = await page.locator('#kc-register-form').isVisible().catch(() => false);
+        const login = await page.locator('#kc-login').isVisible().catch(() => false);
+        const alert = await page.getByRole('alert').first().isVisible().catch(() => false);
+        const invalid = await page.evaluate(() => {
+          const known = ['username', 'email', 'firstName', 'lastName', 'password', 'password-confirm'];
+          return known.flatMap(name => {
+            const field = document.querySelector('input[name="' + name + '"]');
+            const err = document.querySelector('#input-error-' + name);
+            const msg = err?.textContent?.trim().toLowerCase() || '';
+            if (!msg && field?.getAttribute('aria-invalid') !== 'true' && field?.validity.valid !== false) return [];
+            const kind = /missing|required|specify/.test(msg) || field?.validity.valueMissing ? 'required'
+              : /match|confirm/.test(msg) ? 'mismatch'
+              : /character|digit|letter|password policy/.test(msg) ? 'policy'
+              : 'rejected';
+            return [name + ':' + kind];
+          });
+        }).catch(() => []);
+        throw new Error(label + ' did not reach the integrations dashboard; page='
+          + stage(new URL(page.url()).pathname) + '; registration=' + registration
+          + '; login=' + login + '; alert=' + alert + '; invalid=' + invalid.join(',') + '; navigation=' + seen.join(', '));
+      }
+    };
+  }
   async function register(){
     const ctx=await browser.newContext({ignoreHTTPSErrors:true});
     const page=await ctx.newPage();
-    page.on('response',r=>{
-      const u=new URL(r.url());
-      if(u.pathname==='/account/callback')console.log('Real callback HTTP status:',r.status());
-    });
+    const waitForPortal=observeAccountFlow(page);
     const username='ci-'+randomBytes(8).toString('hex');
     await page.goto(origin+'/account');
     await page.getByRole('link',{name:/Sign in or create account/}).click();
@@ -37,7 +81,7 @@ try{
     assert.ok(password.length>=20);
     await page.getByText('I have saved my password.',{exact:false}).click();
     await page.locator('#kc-register-form [type="submit"]').click();
-    await page.getByRole('heading',{name:'My integrations'}).waitFor({timeout:30000});
+    await waitForPortal('New account registration');
     await page.getByRole('button',{name:/Clockify.*Set up/}).waitFor();
     assert.equal(new URL(page.url()).pathname,'/account');
     console.log('Registered real user and completed OAuth callback.');
@@ -63,11 +107,13 @@ try{
   await a.ctx.close();
   const next=await browser.newContext({ignoreHTTPSErrors:true});
   const page=await next.newPage();
+  const waitForExistingAccount=observeAccountFlow(page);
   await page.goto(origin+'/account');
   await page.getByRole('link',{name:/Sign in or create account/}).click();
   await page.locator('input[name="username"]').fill(a.username);
   await page.locator('input[name="password"]').fill(a.password);
   await page.locator('#kc-login').click();
+  await waitForExistingAccount('Existing account sign-in');
   await page.getByRole('button',{name:/Clockify.*Credential saved/}).waitFor({timeout:30000});
   assert.deepEqual(await api(page),{status:200,body:{connected:true}});
   assert.equal((await api(page,'DELETE')).status,204);

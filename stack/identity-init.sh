@@ -24,3 +24,22 @@ for client in gateway-account clockify-mcp; do
   admin "$path" | jq -e 'any(.[]; .name=="gateway-subject" and .protocolMapper=="oidc-sub-mapper" and .config["access.token.claim"]=="true" and .config["introspection.token.claim"]=="true")' >/dev/null
 done
 echo "Keycloak subject mapping verified for both managed clients."
+
+# Reconcile the intended username-only registration profile for existing realms.
+# Keycloak imports realm files only once. Preserve all unrelated attributes/validators.
+profile_url="$base/admin/realms/mcp/users/profile"
+profile=$(admin "$profile_url")
+without_required='
+  .attributes |= map(
+    if .name == "email" or .name == "firstName" or .name == "lastName"
+    then del(.required)
+    else .
+    end
+  )'
+updated=$(jq -ce "$without_required" <<< "$profile")
+if [[ "$(jq -Sc . <<< "$profile")" != "$(jq -Sc . <<< "$updated")" ]]; then
+  admin -X PUT --data "$updated" "$profile_url" >/dev/null
+fi
+admin "$profile_url" | jq -e '(.attributes | any(.name == "username")) and
+  ([.attributes[] | select(.name == "email" or .name == "firstName" or .name == "lastName") | has("required")] | all(. == false))' >/dev/null
+echo "Keycloak username-only registration profile verified."
