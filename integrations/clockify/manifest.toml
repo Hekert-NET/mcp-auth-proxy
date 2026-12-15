@@ -1,0 +1,8 @@
+[integration]
+id = "clockify"
+name = "Clockify"
+enabled = true
+
+[upstream]
+url = "https://api.clockify.me/mcp-server/mcp"
+header = "x-api-key"

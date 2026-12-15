@@ -1,0 +1,2 @@
+# Clockify integration
+Use the authenticated user's own workspace and credentials. Discover actual tools via MCP tools/list; do not assume tool names. Prefer read operations. Confirm the workspace, project, date, duration and description before any write, and ask before deleting entries. Never request or print API keys in chat. The credential management API is separate from the MCP endpoint. Instructions are advisory; tool-level enforcement is not implemented in the preview.
