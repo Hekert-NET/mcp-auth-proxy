@@ -27,4 +27,6 @@ curl -fsS --max-time 20 "$transport_origin/.well-known/oauth-authorization-serve
   and .authorization_endpoint == ($issuer + "/protocol/openid-connect/auth")
   and .token_endpoint == ($issuer + "/protocol/openid-connect/token")
   and (.code_challenge_methods_supported | index("S256") != null)
+  and (.token_endpoint_auth_methods_supported | index("client_secret_basic") != null or index("client_secret_post") != null)' >/dev/null
+
 echo 'Clockify protected resource and authorization metadata verified.'
