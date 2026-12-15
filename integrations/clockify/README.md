@@ -1,0 +1,2 @@
+# Clockify package
+MCP URL: https://mcp.example.com/clockify. OAuth invocation scope: clockify:invoke. Separate account audience https://mcp.example.com/account with clockify:credentials for the credential API. Import the SKILL.md files into a compatible client separately; they are not automatically installed by MCP. No write permission is enforced by these skill files. Upstream compatibility remains untested.
