@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     if: github.repository == 'Hekert-NET/mcp-auth-proxy' && github.ref == 'refs/heads/develop' && github.actor == 'KevinHekert' && github.triggering_actor == 'KevinHekert'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -28,6 +28,7 @@ jobs:
           FINGERPRINT: ${{ steps.source.outputs.fingerprint }}
         run: |
           set -euo pipefail
+          bash tests/release-fingerprint.sh
           cargo test --all-targets
           cargo clippy --all-targets
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "net.hekert.source-fingerprint=$FINGERPRINT" -t mcp-auth-proxy:candidate .
