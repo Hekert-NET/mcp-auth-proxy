@@ -160,19 +160,40 @@ pub struct Clockify<'a> {
     ep: &'a Endpoints,
     pub user: String,
     pub workspace: String,
+    /// The user's active workspace in Clockify (default when none is chosen).
+    pub active: String,
 }
 
 impl<'a> Clockify<'a> {
-    pub async fn connect(http: &'a Client, key: &'a HeaderValue, ep: &'a Endpoints) -> R<Clockify<'a>> {
+    /// Connect as the key's user, in `workspace` (must be one of the user's) or the active one.
+    pub async fn connect(http: &'a Client, key: &'a HeaderValue, ep: &'a Endpoints, workspace: Option<&str>) -> R<Clockify<'a>> {
         let user = request(http, key, Method::GET, base_join(&ep.api, "user")?, &[], Body::None).await
             .map_err(|f| if matches!(f.status, Some(401 | 403)) {
                 Fault { message: "Clockify weigert de opgeslagen API-sleutel. Vervang hem op /account.".into(), status: f.status }
             } else { f })?
             .unwrap_or_default();
         let id = ident_v(user.get("id"))?;
-        let workspace = ident_v(user.get("activeWorkspace").or_else(|| user.get("defaultWorkspace")))
+        let active = ident_v(user.get("activeWorkspace").or_else(|| user.get("defaultWorkspace")))
             .map_err(|_| Fault::new("Geen actieve Clockify-werkruimte gevonden voor deze gebruiker."))?;
-        Ok(Clockify { http, key, ep, user: id, workspace })
+        let mut c = Clockify { http, key, ep, user: id, workspace: active.clone(), active };
+        if let Some(w) = workspace {
+            let w = ident(w)?;
+            if w != c.active {
+                if !c.workspaces().await?.iter().any(|r| r.get("id").and_then(Value::as_str) == Some(&w)) {
+                    return fail("Deze werkruimte hoort niet bij jouw Clockify-gebruiker; kies er een uit clockify_ophalen (soort werkruimtes).");
+                }
+                c.workspace = w;
+            }
+        }
+        Ok(c)
+    }
+
+    /// All workspaces the user belongs to.
+    pub async fn workspaces(&self) -> R<Vec<Value>> {
+        match request(self.http, self.key, Method::GET, base_join(&self.ep.api, "workspaces")?, &[], Body::None).await? {
+            Some(Value::Array(rows)) if rows.len() <= 500 && rows.iter().all(Value::is_object) => Ok(rows),
+            _ => fail("Onverwachte werkruimtelijst van Clockify."),
+        }
     }
 
     pub async fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Body) -> R<Option<Value>> {

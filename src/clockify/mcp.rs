@@ -36,10 +36,22 @@ pub async fn respond(http: &Client, key: &HeaderValue, ep: &Endpoints, instructi
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else { return error(id, -32602, "Missing tool name") };
             if !tools::known(name) { return error(id, -32602, "Unknown tool"); }
-            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            let outcome = match Clockify::connect(http, key, ep).await {
-                Ok(c) => tools::call(&c, name, &args).await,
+            let mut args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            // The workspace choice applies to the connection, not to the tool itself.
+            let workspace = match args.as_object_mut().and_then(|o| o.remove(tools::WORKSPACE_ARG)) {
+                None => Ok(None),
+                Some(Value::String(w)) => Ok(Some(w)),
+                Some(_) => Err(Fault::new("werkruimte_id moet tekst zijn.")),
+            };
+            let outcome = match workspace {
                 Err(f) => Err(f),
+                Ok(w) => match Clockify::connect(http, key, ep, w.as_deref()).await {
+                    Ok(c) => tools::call(&c, name, &args).await.map(|mut v| {
+                        if let Value::Object(o) = &mut v { o.insert(tools::WORKSPACE_ARG.into(), json!(c.workspace)); }
+                        v
+                    }),
+                    Err(f) => Err(f),
+                },
             };
             match outcome {
                 Ok(v) => json!({

@@ -31,6 +31,8 @@ async fn fake(State(s): State<Shared>, method: M, uri: Uri, headers: axum::http:
     let ws = "workspaces/w1/";
     let json = |v: Value| axum::Json(v).into_response();
     if path == "user" { return json(json!({"id": "u1", "activeWorkspace": "w1"})); }
+    if path == "workspaces" { return json(json!([{"id": "w1", "name": "Hekert"}, {"id": "w2", "name": "Klantwerk"}])); }
+    if path == "workspaces/w2/projects" { return json(json!([{"id": "q1", "name": "Ander werk"}])); }
     let Some(p) = path.strip_prefix(ws) else { return StatusCode::NOT_FOUND.into_response() };
     match (method.as_str(), p) {
         ("GET", "projects/p1") => json(json!({"id": "p1", "name": "Intern", "billable": true, "workspaceId": "w1", "clientId": "k1"})),
@@ -108,7 +110,7 @@ async fn start() -> (Endpoints, Shared) {
 async fn tool(ep: &Endpoints, name: &str, args: Value) -> R<Value> {
     let http = Client::new();
     let key = HeaderValue::from_static("fake-key");
-    let c = Clockify::connect(&http, &key, ep).await?;
+    let c = Clockify::connect(&http, &key, ep, None).await?;
     assert_eq!((c.user.as_str(), c.workspace.as_str()), ("u1", "w1"));
     tools::call(&c, name, &args).await
 }
@@ -220,4 +222,23 @@ async fn fetch_filters_and_mcp_reports_tool_errors() {
     assert!(matches!(mcp::respond(&http, &key, &ep, "", &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await, mcp::Reply::Accepted));
     let mcp::Reply::Message(unknown) = mcp::respond(&http, &key, &ep, "", &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"maps_route"}})).await else { panic!() };
     assert_eq!(unknown["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn workspaces_can_be_listed_and_chosen() {
+    let (ep, _) = start().await;
+    let list = tool(&ep, "clockify_ophalen", json!({"soort": "werkruimtes"})).await.unwrap();
+    assert_eq!(list["gegevens"].as_array().unwrap().len(), 2);
+    assert_eq!(list["gegevens"][0]["actief"], true);
+    assert_eq!(list["gegevens"][1]["actief"], false);
+    let http = Client::new();
+    let key = HeaderValue::from_static("fake-key");
+    let call = |w: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "clockify_ophalen", "arguments": {"soort": "projecten", "werkruimte_id": w}}});
+    let mcp::Reply::Message(other) = mcp::respond(&http, &key, &ep, "", &call("w2")).await else { panic!() };
+    assert_eq!(other["result"]["isError"], false, "{other}");
+    assert_eq!(other["result"]["structuredContent"]["werkruimte_id"], "w2");
+    assert_eq!(other["result"]["structuredContent"]["gegevens"][0]["id"], "q1");
+    let mcp::Reply::Message(foreign) = mcp::respond(&http, &key, &ep, "", &call("w9")).await else { panic!() };
+    assert_eq!(foreign["result"]["isError"], true);
 }
