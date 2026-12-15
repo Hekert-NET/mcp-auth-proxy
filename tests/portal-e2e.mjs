@@ -35,7 +35,7 @@ try{
     };
     page.on('response', r => {
       if (r.request().isNavigationRequest()) {
-        seen.push(stage(new URL(r.url()).pathname) + ' HTTP ' + r.status());
+        seen.push(stage(new URL(r.url()).pathname) + ' ' + r.request().method() + ' HTTP ' + r.status());
         if (seen.length > 12) seen.shift();
       }
     });
@@ -47,9 +47,23 @@ try{
         const registration = await page.locator('#kc-register-form').isVisible().catch(() => false);
         const login = await page.locator('#kc-login').isVisible().catch(() => false);
         const alert = await page.getByRole('alert').first().isVisible().catch(() => false);
+        const invalid = await page.evaluate(() => {
+          const known = ['username', 'email', 'firstName', 'lastName', 'password', 'password-confirm'];
+          return known.flatMap(name => {
+            const field = document.querySelector('input[name="' + name + '"]');
+            const err = document.querySelector('#input-error-' + name);
+            const msg = err?.textContent?.trim().toLowerCase() || '';
+            if (!msg && field?.getAttribute('aria-invalid') !== 'true' && field?.validity.valid !== false) return [];
+            const kind = /missing|required|specify/.test(msg) || field?.validity.valueMissing ? 'required'
+              : /match|confirm/.test(msg) ? 'mismatch'
+              : /character|digit|letter|password policy/.test(msg) ? 'policy'
+              : 'rejected';
+            return [name + ':' + kind];
+          });
+        }).catch(() => []);
         throw new Error(label + ' did not reach the integrations dashboard; page='
           + stage(new URL(page.url()).pathname) + '; registration=' + registration
-          + '; login=' + login + '; alert=' + alert + '; navigation=' + seen.join(', '));
+          + '; login=' + login + '; alert=' + alert + '; invalid=' + invalid.join(',') + '; navigation=' + seen.join(', '));
       }
     };
   }
