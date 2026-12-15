@@ -4,9 +4,14 @@ export MCP_TAG=smoke
 export HNET_PUBLISH=127.0.0.1:18080
 export HNET_PUBLIC_URL=https://localhost:18443
 export COMPOSE_PROJECT_NAME=mcp-smoke-${GITHUB_RUN_ID:-$$}
-vault_diagnostics() {
+current_phase=setup
+phase() {
+  current_phase="$1"
+  printf '\n[stack-smoke] %s\n' "$current_phase"
+}
+container_diagnostics() {
   local service id
-  for service in openbao vault-manager; do
+  for service in setup postgres openbao vault-manager keycloak identity-init mcp-auth-proxy ingress; do
     id="$(docker compose ps -a -q "$service" 2>/dev/null)" || continue
     if [[ -z "$id" ]]; then
       printf '%s: container not created\n' "$service"
@@ -20,37 +25,49 @@ vault_diagnostics() {
 cleanup() {
   local rc=$?
   if [[ "$rc" != 0 ]]; then
-    vault_diagnostics >&2 || true
-    docker compose logs --tail 30 ingress mcp-auth-proxy identity-init >&2 || true
+    printf '[stack-smoke] failed phase=%s exit=%s\n' "$current_phase" "$rc" >&2
+    container_diagnostics >&2 || true
   fi
   docker compose down -v --remove-orphans >/dev/null 2>&1 || true
   return "$rc"
 }
 trap cleanup EXIT
+phase select_test_image
 # Reuse the image already built by the current CI job.
 if docker image inspect gateway-check >/dev/null 2>&1; then docker tag gateway-check mcp-auth-proxy:smoke; else docker tag mcp-auth-proxy:ci mcp-auth-proxy:smoke; fi
+phase validate_compose
 docker compose config -q
-docker run --rm --entrypoint caddy "mcp-auth-proxy:$MCP_TAG" validate --config /app/stack/Caddyfile --adapter caddyfile
+phase validate_caddy
+docker run --rm --cap-drop=ALL --security-opt no-new-privileges --entrypoint caddy "mcp-auth-proxy:$MCP_TAG" validate --config /app/stack/Caddyfile --adapter caddyfile
+phase start_stack
 docker compose up -d --no-build --wait --wait-timeout 300
 curl -fsS http://127.0.0.1:18080/healthz
+phase verify_public_redirect
 headers="$(curl -sSI -H 'Host: mcp.example.test' http://127.0.0.1:18080/ | tr -d '\r')"
 grep -Eq '^HTTP/[^ ]+ 302([[:space:]]|$)' <<< "$headers"
 grep -Eiq '^location:[[:space:]]*/account$' <<< "$headers"
+phase verify_keycloak_discovery_and_private_routes
 curl -fsS http://127.0.0.1:18080/.well-known/openid-configuration/auth/realms/mcp | jq -e '.issuer=="https://localhost:18443/auth/realms/mcp"' >/dev/null
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/auth/realms/master/.well-known/openid-configuration)" = 404
+phase verify_account_page
 curl -fsS http://127.0.0.1:18080/account | grep -q 'MCP Gateway'
 curl -fsS http://127.0.0.1:18080/auth/realms/mcp/.well-known/openid-configuration | jq -e '.issuer=="https://localhost:18443/auth/realms/mcp"' >/dev/null
+phase verify_clockify_discovery
 bash tests/clockify-discovery.sh "$HNET_PUBLIC_URL" http://127.0.0.1:18080
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/auth/admin/)" = 404
 if [[ "${PORTAL_BROWSER_TEST:-0}" == 1 ]]; then
+  phase install_browser_fixture
   browser_tmp=$(mktemp -d)
   npm install --prefix "$browser_tmp" --no-audit --no-fund playwright@1.56.1
   "$browser_tmp/node_modules/.bin/playwright" install chromium
+  phase verify_browser_origin
   PLAYWRIGHT_MODULE="$browser_tmp/node_modules/playwright" node tests/portal-origin.mjs
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -keyout "$browser_tmp/tls.key" -out "$browser_tmp/tls.crt" >/dev/null 2>&1
+  phase verify_browser_registration_login_and_credentials
   PLAYWRIGHT_MODULE="$browser_tmp/node_modules/playwright" E2E_TLS_KEY="$browser_tmp/tls.key" E2E_TLS_CERT="$browser_tmp/tls.crt" node tests/portal-e2e.mjs
   rm -rf "$browser_tmp"
 fi
+phase verify_vault_restart
 docker compose restart openbao
 for i in $(seq 1 60); do
   if docker compose exec -T vault-manager curl -fsS http://openbao:8200/v1/sys/health >/dev/null 2>&1; then echo "Vault unsealed after restart"; exit 0; fi
