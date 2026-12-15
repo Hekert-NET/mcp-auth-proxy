@@ -34,7 +34,10 @@ impl Vault {
     }
 
     async fn transit(&self, url: &Url, body: &Value, field: &str) -> Result<Zeroizing<String>, ()> {
-        let mut token = reqwest::header::HeaderValue::from_str(self.token.as_str()).map_err(|_| ())?;
+        let current = if let Ok(path) = std::env::var("BAO_TOKEN_FILE") {
+            Zeroizing::new(std::fs::read_to_string(path).map_err(|_| ())?.trim_end_matches(['\r','\n']).to_owned())
+        } else { self.token.clone() };
+        let mut token = reqwest::header::HeaderValue::from_str(current.as_str()).map_err(|_| ())?;
         token.set_sensitive(true);
         let response = self.client.post(url.clone()).header("X-Vault-Token", token)
             .json(body).timeout(Duration::from_secs(8)).send().await.map_err(|_| ())?;

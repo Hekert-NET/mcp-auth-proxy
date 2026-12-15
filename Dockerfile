@@ -12,11 +12,15 @@ COPY src ./src
 RUN cargo build --release
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq openssl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 mcpgateway && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin mcpgateway
 COPY --from=build /src/target/release/mcp-auth-proxy /usr/local/bin/mcp-auth-proxy
 COPY integrations /app/integrations
+COPY stack /app/stack
+COPY migrations /app/migrations
+COPY config/openbao-policy.hcl /app/openbao-policy.hcl
+COPY config/keycloak/themes /app/keycloak-theme
 COPY --from=portal-build /portal/dist /app/portal/dist
 ENV PORTAL_ASSETS_DIR=/app/portal/dist
 ENV INTEGRATIONS_DIR=/app/integrations
