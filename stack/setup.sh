@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 base="${PUBLIC_BASE_URL%/}"
 [[ "$base" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || { echo "Invalid public HTTPS URL"; exit 1; }
-for d in pg gateway keycloak import theme bao bao-data recovery proxy; do mkdir -p "/bootstrap/$d"; done
+for d in pg gateway keycloak import theme bao bao-data recovery; do mkdir -p "/bootstrap/$d"; done
 # Generate once; never replace a database password or encryption key on redeploy.
 make_secret() {
   local f=$1
@@ -33,7 +33,6 @@ chmod 0400 /bootstrap/gateway/{introspection_secret,portal_secret,database_url}
 chown -R 100:1000 /bootstrap/bao-data
 chmod 0700 /bootstrap/bao-data
 install -m 0444 /app/stack/openbao.hcl /bootstrap/bao/server.hcl
-install -m 0444 /app/stack/nginx.conf /bootstrap/proxy/default.conf
 cp -R /app/keycloak-theme/mcp-gateway /bootstrap/theme/
 chmod -R a+rX /bootstrap/theme
 if [[ -f /bootstrap/import/public-base && "$(cat /bootstrap/import/public-base)" != "$base" ]]; then
