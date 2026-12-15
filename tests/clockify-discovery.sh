@@ -22,8 +22,10 @@ curl -fsS --max-time 20 "$transport_origin$metadata" | jq -e \
   and (.scopes_supported | index("clockify:invoke") != null)' >/dev/null
 
 curl -fsS --max-time 20 "$transport_origin/.well-known/oauth-authorization-server/auth/realms/mcp" | jq -e \
-  --arg issuer "$issuer" \
-  '.issuer == $issuer and (has("registration_endpoint") | not)
+  --arg issuer "$issuer" --arg registration "$public_origin/oauth/register" \
+  '.issuer == $issuer and .registration_endpoint == $registration
+  and .authorization_response_iss_parameter_supported == true
+  and (.token_endpoint_auth_methods_supported | index("none") != null)
   and .authorization_endpoint == ($issuer + "/protocol/openid-connect/auth")
   and .token_endpoint == ($issuer + "/protocol/openid-connect/token")
   and (.code_challenge_methods_supported | index("S256") != null)
