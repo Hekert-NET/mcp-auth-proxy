@@ -15,6 +15,13 @@ curl -fsS http://127.0.0.1:18080/account | grep -q 'MCP Gateway'
 curl -fsS http://127.0.0.1:18080/auth/realms/mcp/.well-known/openid-configuration | jq -e '.issuer=="https://gateway.example.invalid/auth/realms/mcp"' >/dev/null
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/clockify)" = 401
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/auth/admin/)" = 404
+if [[ "${PORTAL_BROWSER_TEST:-0}" == 1 ]]; then
+  browser_tmp=$(mktemp -d)
+  npm install --prefix "$browser_tmp" --no-audit --no-fund playwright@1.56.1
+  "$browser_tmp/node_modules/.bin/playwright" install chromium
+  PLAYWRIGHT_MODULE="$browser_tmp/node_modules/playwright" node tests/portal-origin.mjs
+  rm -rf "$browser_tmp"
+fi
 docker compose restart openbao
 for i in $(seq 1 60); do
   if docker compose exec -T vault-manager curl -fsS http://openbao:8200/v1/sys/health >/dev/null 2>&1; then echo "Vault unsealed after restart"; exit 0; fi
