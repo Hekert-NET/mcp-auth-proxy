@@ -57,6 +57,10 @@ bash tests/clockify-discovery.sh "$HNET_PUBLIC_URL" http://127.0.0.1:18080
 if [[ "${CLOCKIFY_AUTOMATIC_CONNECT_TEST:-0}" == 1 ]]; then
   phase verify_clockify_automatic_client_registration
   bash tests/clockify-automatic-connect.sh
+  phase verify_existing_keycloak_realm_without_basic_scope
+  bash tests/legacy-keycloak-realm.sh
+  phase verify_existing_realm_registration_after_reconciliation
+  bash tests/clockify-automatic-connect.sh
 fi
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/auth/admin/)" = 404
 if [[ "${PORTAL_BROWSER_TEST:-0}" == 1 ]]; then
