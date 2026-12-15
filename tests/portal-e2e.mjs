@@ -137,7 +137,8 @@ try{
   const state=randomBytes(24).toString('base64url');
   const auth=new URL(issuer+'/protocol/openid-connect/auth');
   auth.search=new URLSearchParams({response_type:'code',client_id:registered.client_id,redirect_uri:callback,
-    scope:'openid clockify:invoke',resource:origin+'/clockify',state,prompt:'consent',
+    // Exactly the scope string ChatGPT sends; Keycloak rejects unassigned scopes.
+    scope:'openid offline_access clockify:invoke',resource:origin+'/clockify',state,prompt:'consent',
     code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
   let callbackHit;
   const callbackURL=new URL(callback);
@@ -198,8 +199,17 @@ try{
     }});
     if (exchanged.status()!==200) throw new Error('HTTP '+exchanged.status());
     const tokens=await exchanged.json();
-    if (typeof tokens.access_token!=='string') throw new Error();
-    const headers={Authorization:'Bearer '+tokens.access_token};
+    if (typeof tokens.access_token!=='string' || typeof tokens.refresh_token!=='string') throw new Error();
+    phase='refresh';
+    // ChatGPT keeps the connector alive by refreshing the short-lived access token.
+    const refreshed=await page.request.post(issuer+'/protocol/openid-connect/token',{form:{
+      grant_type:'refresh_token',client_id:registered.client_id,refresh_token:tokens.refresh_token,
+      resource:origin+'/clockify'
+    }});
+    if (refreshed.status()!==200) throw new Error('HTTP '+refreshed.status());
+    const renewed=await refreshed.json();
+    if (typeof renewed.access_token!=='string') throw new Error();
+    const headers={Authorization:'Bearer '+renewed.access_token};
     phase='audience and scope enforcement';
     const clockify=await page.request.get(origin+'/clockify',{headers});
     // This user removed their key above; reaching the credential check proves
@@ -207,7 +217,7 @@ try{
     if (clockify.status()!==403 || await clockify.text()!=='Configure your integration credential first') throw new Error();
     const portal=await page.request.get(origin+'/account/integrations/clockify/credential',{headers});
     if (portal.status()!==401) throw new Error('HTTP '+portal.status());
-    console.log('Automatic OAuth registration, consent, S256, callback and resource isolation passed.');
+    console.log('Automatic OAuth registration, consent, S256, callback, refresh and resource isolation passed.');
   } catch {
     // Never print Playwright call logs, query strings, tokens, or the verifier.
     const where=new URL(page.url());
