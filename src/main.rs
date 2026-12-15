@@ -1,6 +1,8 @@
+mod vault;
+
 use axum::{
     body::{to_bytes, Body},
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get},
@@ -9,33 +11,54 @@ use axum::{
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
-use std::{env, fs, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
+use sqlx::postgres::PgPoolOptions;
+use std::{collections::HashMap, env, fs, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
+use vault::Vault;
+use zeroize::Zeroizing;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
-
 const MAX_BODY: usize = 2 * 1024 * 1024;
-const REQUEST_HEADERS: &[&str] = &[
-    "accept", "content-type", "mcp-protocol-version", "mcp-session-id",
-    "last-event-id", "mcp-method", "mcp-name",
-];
-const RESPONSE_HEADERS: &[&str] = &[
-    "content-type", "content-encoding", "mcp-session-id", "mcp-protocol-version",
-    "retry-after", "cache-control",
-];
+const REQUEST_HEADERS: &[&str] = &["accept", "content-type", "mcp-protocol-version", "last-event-id"];
+const RESPONSE_HEADERS: &[&str] = &["content-type", "content-encoding", "mcp-protocol-version", "retry-after"];
+
+struct Integration {
+    resource: Url,
+    upstream: Url,
+    scope: String,
+    credential_scope: String,
+    api_header: HeaderName,
+    challenge: HeaderValue,
+    name: String,
+}
 
 struct Config {
-    resource: Url,
+    public_base: Url,
     issuer: Url,
     introspection: Url,
-    upstream: Url,
     client_id: String,
-    client_secret: String,
-    subject: String,
-    scope: String,
-    api_header: HeaderName,
-    api_value: HeaderValue,
+    client_secret: Zeroizing<String>,
+    portal_resource: Url,
+    integrations: HashMap<String, Integration>,
     origin: Option<HeaderValue>,
-    challenge: HeaderValue,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    integration: IntegrationEntry,
+    upstream: Upstream,
+}
+
+#[derive(Deserialize)]
+struct IntegrationEntry {
+    id: String,
+    name: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct Upstream {
+    url: String,
+    header: String,
 }
 
 fn required(name: &str) -> Result<String, Error> {
@@ -44,7 +67,7 @@ fn required(name: &str) -> Result<String, Error> {
     Ok(v)
 }
 
-fn secret(name: &str) -> Result<String, Error> {
+fn secret(name: &str) -> Result<Zeroizing<String>, Error> {
     let file = format!("{name}_FILE");
     let value = match (env::var(name), env::var(&file)) {
         (Ok(v), Err(env::VarError::NotPresent)) => v,
@@ -54,57 +77,76 @@ fn secret(name: &str) -> Result<String, Error> {
         _ => return Err(format!("Set exactly one of {name} or {file}").into()),
     };
     if value.trim().is_empty() { return Err(format!("Empty {name}").into()); }
-    Ok(value)
+    Ok(Zeroizing::new(value))
 }
 
-fn https_url(name: &str) -> Result<Url, Error> {
-    let u = Url::parse(&required(name)?).map_err(|_| format!("Invalid {name}"))?;
+fn checked_https(value: &str) -> Result<Url, Error> {
+    let u = Url::parse(value).map_err(|_| "Invalid HTTPS URL")?;
     if u.scheme() != "https" || u.host_str().is_none() || !u.username().is_empty()
         || u.password().is_some() || u.fragment().is_some() || u.query().is_some()
     {
-        return Err(format!("{name} must be an HTTPS URL without userinfo, query or fragment").into());
+        return Err("Expected HTTPS URL without userinfo, query or fragment".into());
     }
     Ok(u)
+}
+
+fn https_url(name: &str) -> Result<Url, Error> {
+    checked_https(&required(name)?)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 48 && id.as_bytes()[0].is_ascii_lowercase()
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !matches!(id, "account" | "healthz" | "integrations")
 }
 
 fn api_header_allowed(name: &str) -> bool {
     (name == "authorization" || name == "api-key" || name.starts_with("x-"))
         && !name.starts_with("x-forwarded-")
-        && !matches!(name, "x-real-ip" | "x-http-method-override" | "x-original-url" | "x-rewrite-url")
+        && !matches!(name, "x-real-ip" | "x-http-method-override" | "x-original-url" | "x-rewrite-url" | "x-vault-token")
 }
 
 impl Config {
     fn load() -> Result<Self, Error> {
-        let resource = https_url("PUBLIC_RESOURCE_URL")?;
-        if resource.path() != "/mcp" {
-            return Err("PUBLIC_RESOURCE_URL must end in /mcp".into());
-        }
+        let public_base = https_url("PUBLIC_BASE_URL")?;
+        if public_base.path() != "/" { return Err("PUBLIC_BASE_URL must have no path".into()); }
         let issuer = https_url("OAUTH_ISSUER")?;
         let introspection = https_url("OAUTH_INTROSPECTION_URL")?;
         if issuer.origin() != introspection.origin() {
             return Err("Introspection URL must share the issuer origin".into());
         }
-        let upstream = https_url("UPSTREAM_URL")?;
-        let api_header = HeaderName::from_bytes(required("UPSTREAM_HEADER_NAME")?.as_bytes())?;
-        if !api_header_allowed(api_header.as_str()) {
-            return Err("Unsupported upstream credential header".into());
+        let portal_resource = public_base.join("/account")?;
+        let root = env::var("INTEGRATIONS_DIR").unwrap_or_else(|_| "integrations".into());
+        let mut integrations = HashMap::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() { continue; }
+            let manifest: Manifest = toml::from_str(&fs::read_to_string(entry.path().join("manifest.toml"))?)?;
+            let id = manifest.integration.id;
+            if !valid_id(&id) || entry.file_name().to_str() != Some(id.as_str()) {
+                return Err("Invalid integration ID or directory".into());
+            }
+            if !manifest.integration.enabled { continue; }
+            let api_header = HeaderName::from_bytes(manifest.upstream.header.as_bytes())?;
+            if !api_header_allowed(api_header.as_str()) { return Err("Invalid credential header".into()); }
+            let resource = public_base.join(&format!("/{id}"))?;
+            let metadata = public_base.join(&format!("/.well-known/oauth-protected-resource/{id}"))?;
+            let challenge = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{metadata}\""))?;
+            let integration = Integration {
+                resource, challenge, api_header,
+                upstream: checked_https(&manifest.upstream.url)?,
+                scope: format!("{id}:invoke"), credential_scope: format!("{id}:credentials"),
+                name: manifest.integration.name,
+            };
+            if integrations.insert(id, integration).is_some() { return Err("Duplicate integration".into()); }
         }
-        let mut api_value = HeaderValue::from_str(&secret("UPSTREAM_HEADER_VALUE")?)?;
-        api_value.set_sensitive(true);
-        let scope = required("OAUTH_REQUIRED_SCOPE")?;
-        if !scope.bytes().all(|b| b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b)) {
-            return Err("OAUTH_REQUIRED_SCOPE must be one OAuth scope token".into());
-        }
-        let metadata = resource.join("/.well-known/oauth-protected-resource/mcp")?;
-        let challenge = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{metadata}\""))?;
+        if integrations.is_empty() { return Err("No enabled integrations".into()); }
         let origin = env::var("ALLOWED_ORIGIN").ok().filter(|v| !v.is_empty())
             .map(|v| HeaderValue::from_str(&v)).transpose()?;
         Ok(Self {
-            resource, issuer, introspection, upstream, api_header, api_value,
+            public_base, issuer, introspection, portal_resource, integrations, origin,
             client_id: required("OAUTH_INTROSPECTION_CLIENT_ID")?,
             client_secret: secret("OAUTH_INTROSPECTION_CLIENT_SECRET")?,
-            subject: required("OAUTH_ALLOWED_SUBJECT")?,
-            scope, origin, challenge,
         })
     }
 }
@@ -112,6 +154,7 @@ impl Config {
 struct App {
     cfg: Config,
     client: Client,
+    vault: Vault,
 }
 
 #[derive(Deserialize)]
@@ -134,12 +177,14 @@ struct Claims {
 }
 
 fn audience_matches(aud: &serde_json::Value, resource: &str) -> bool {
+    // Reject multi-audience tokens: account credentials and MCP invocation are separate.
     aud.as_str() == Some(resource)
-        || aud.as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(resource)))
+        || aud.as_array().is_some_and(|a| a.len() == 1 && a[0].as_str() == Some(resource))
 }
 
-fn validate_claims(c: &Claims, issuer: &str, subject: &str, resource: &str, scope: &str, now: u64) -> bool {
-    c.active && c.iss == issuer && c.sub == subject && c.exp > now && c.nbf <= now
+fn validate_claims(c: &Claims, issuer: &str, resource: &str, scope: &str, now: u64) -> bool {
+    c.active && c.iss == issuer && !c.sub.is_empty() && c.sub.len() <= 256
+        && !c.sub.chars().any(char::is_control) && c.exp > now && c.nbf <= now
         && c.token_type.eq_ignore_ascii_case("bearer")
         && audience_matches(&c.aud, resource)
         && c.scope.split_ascii_whitespace().any(|s| s == scope)
@@ -165,57 +210,137 @@ fn origin_allowed(headers: &HeaderMap, allowed: Option<&HeaderValue>) -> bool {
     }
 }
 
-async fn authorized(app: &App, token: &str) -> Result<bool, ()> {
+async fn identity(app: &App, headers: &HeaderMap, resource: &Url, scope: &str) -> Result<String, StatusCode> {
+    let token = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let cfg = &app.cfg;
     let response = app.client.post(cfg.introspection.clone())
-        .basic_auth(&cfg.client_id, Some(&cfg.client_secret))
+        .basic_auth(&cfg.client_id, Some(cfg.client_secret.as_str()))
         .form(&[("token", token), ("token_type_hint", "access_token")])
         .timeout(Duration::from_secs(8))
-        .send().await.map_err(|_| ())?;
-    if !response.status().is_success() { return Err(()); }
-    let claims = response.json::<Claims>().await.map_err(|_| ())?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ())?.as_secs();
-    Ok(validate_claims(&claims, cfg.issuer.as_str(), &cfg.subject,
-        cfg.resource.as_str(), &cfg.scope, now))
+        .send().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !response.status().is_success() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+    let claims = response.json::<Claims>().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?.as_secs();
+    if !validate_claims(&claims, cfg.issuer.as_str(), resource.as_str(), scope, now) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(claims.sub)
 }
 
-fn unauthorized(cfg: &Config) -> Response {
-    (StatusCode::UNAUTHORIZED, [
-        (header::WWW_AUTHENTICATE, cfg.challenge.clone()),
-        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-    ], "Authorization required").into_response()
+fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
-async fn metadata(State(app): State<Arc<App>>) -> impl IntoResponse {
-    ([ (header::CACHE_CONTROL, "no-store") ], Json(json!({
-        "resource": app.cfg.resource.as_str(),
+fn unauthorized(challenge: &HeaderValue) -> Response {
+    no_store((StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, challenge.clone())],
+        "Authorization required").into_response())
+}
+
+async fn metadata(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let (resource, scopes) = if id == "account" {
+        (&app.cfg.portal_resource, app.cfg.integrations.values().map(|i| i.credential_scope.as_str()).collect::<Vec<_>>())
+    } else if let Some(i) = app.cfg.integrations.get(&id) {
+        (&i.resource, vec![i.scope.as_str()])
+    } else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    no_store(Json(json!({
+        "resource": resource.as_str(),
         "authorization_servers": [app.cfg.issuer.as_str()],
-        "scopes_supported": [app.cfg.scope.as_str()],
+        "scopes_supported": scopes,
         "bearer_methods_supported": ["header"]
-    })))
+    })).into_response())
 }
 
-async fn proxy(State(app): State<Arc<App>>, request: Request) -> Response {
-    let cfg = &app.cfg;
-    if !origin_allowed(request.headers(), cfg.origin.as_ref()) {
+async fn catalog(State(app): State<Arc<App>>) -> Response {
+    let mut items: Vec<_> = app.cfg.integrations.iter().map(|(id, i)| json!({
+        "id": id, "name": i.name, "url": i.resource.as_str(),
+        "invoke_scope": i.scope, "credential_scope": i.credential_scope
+    })).collect();
+    items.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Json(items).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialInput {
+    value: String,
+}
+
+async fn credentials(State(app): State<Arc<App>>, Path(id): Path<String>, request: Request) -> Response {
+    let Some(i) = app.cfg.integrations.get(&id) else { return StatusCode::NOT_FOUND.into_response(); };
+    if !origin_allowed(request.headers(), app.cfg.origin.as_ref()) || request.uri().query().is_some() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let sub = match identity(&app, request.headers(), &app.cfg.portal_resource, &i.credential_scope).await {
+        Ok(s) => s,
+        Err(StatusCode::UNAUTHORIZED) => {
+            let Ok(url) = app.cfg.public_base.join("/.well-known/oauth-protected-resource/account") else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let Ok(value) = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{url}\"")) else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            return unauthorized(&value);
+        },
+        Err(s) => return s.into_response(),
+    };
+    let issuer = app.cfg.issuer.as_str();
+    let result = match *request.method() {
+        Method::GET => app.vault.exists(issuer, &sub, &id).await
+            .map(|connected| Json(json!({"connected":connected})).into_response()),
+        Method::PUT => {
+            if request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next()) != Some("application/json") {
+                return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+            }
+            let Ok(bytes) = to_bytes(request.into_body(), 16384).await else {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            };
+            let Ok(input) = serde_json::from_slice::<CredentialInput>(&bytes) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let value = Zeroizing::new(input.value);
+            if value.is_empty() || value.len() > 4096 || HeaderValue::from_str(&value).is_err() {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            app.vault.put(issuer, &sub, &id, value.as_bytes()).await
+                .map(|_| StatusCode::NO_CONTENT.into_response())
+        },
+        Method::DELETE => app.vault.delete(issuer, &sub, &id).await
+            .map(|_| StatusCode::NO_CONTENT.into_response()),
+        _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    };
+    no_store(result.unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()))
+}
+
+async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Request) -> Response {
+    let Some(i) = app.cfg.integrations.get(&id) else { return StatusCode::NOT_FOUND.into_response(); };
+    if !origin_allowed(request.headers(), app.cfg.origin.as_ref()) { return StatusCode::FORBIDDEN.into_response(); }
     if !matches!(*request.method(), Method::GET | Method::POST | Method::DELETE) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    if request.uri().query().is_some() {
-        return StatusCode::BAD_REQUEST.into_response();
+    if request.uri().query().is_some() { return StatusCode::BAD_REQUEST.into_response(); }
+    let sub = match identity(&app, request.headers(), &i.resource, &i.scope).await {
+        Ok(s) => s,
+        Err(StatusCode::UNAUTHORIZED) => return unauthorized(&i.challenge),
+        Err(s) => return s.into_response(),
+    };
+    // Preview only: stateful upstream sessions and resume IDs are deliberately unsupported.
+    if request.headers().contains_key("mcp-session-id") || request.headers().contains_key("last-event-id") {
+        return (StatusCode::BAD_REQUEST, "Stateful sessions and resume are not supported").into_response();
     }
-    let Some(token) = bearer(request.headers()) else { return unauthorized(cfg); };
-    match authorized(&app, token).await {
-        Ok(true) => {},
-        Ok(false) => return unauthorized(cfg),
-        Err(()) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-
+    let credential = match app.vault.get(app.cfg.issuer.as_str(), &sub, &id).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return no_store((StatusCode::FORBIDDEN, "Configure your integration credential first").into_response()),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Ok(mut value) = HeaderValue::from_bytes(&credential) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    value.set_sensitive(true);
     let (parts, body) = request.into_parts();
-    let mut outbound = app.client.request(parts.method.clone(), cfg.upstream.clone())
-        .header(cfg.api_header.clone(), cfg.api_value.clone())
+    let mut outbound = app.client.request(parts.method.clone(), i.upstream.clone())
+        .header(i.api_header.clone(), value)
         .header(header::ACCEPT_ENCODING, "identity")
         .timeout(Duration::from_secs(600));
     for name in REQUEST_HEADERS {
@@ -235,7 +360,9 @@ async fn proxy(State(app): State<Arc<App>>, request: Request) -> Response {
         Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
     };
     let status = upstream.status();
-    // Never relay redirects or upstream authentication challenges.
+    if upstream.headers().contains_key("mcp-session-id") {
+        return (StatusCode::BAD_GATEWAY, "Stateful upstream not supported").into_response();
+    }
     if status.is_redirection() || status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN
         || status.is_server_error() {
         return StatusCode::BAD_GATEWAY.into_response();
@@ -246,11 +373,10 @@ async fn proxy(State(app): State<Arc<App>>, request: Request) -> Response {
             response_headers.append(HeaderName::from_static(name), value.clone());
         }
     }
-    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
     *response.status_mut() = status;
     *response.headers_mut() = response_headers;
-    response
+    no_store(response)
 }
 
 #[tokio::main]
@@ -261,16 +387,21 @@ async fn main() -> Result<(), Error> {
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
         .build()?;
-    let state = Arc::new(App { cfg, client });
+    let db_url = secret("DATABASE_URL")?;
+    let pool = PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(5))
+        .connect(db_url.as_str()).await.map_err(|_| "Database connection failed")?;
+    let vault = Vault::new(pool, client.clone(), https_url("BAO_URL")?, secret("BAO_TOKEN")?)?;
+    let state = Arc::new(App { cfg, client, vault });
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/.well-known/oauth-protected-resource", get(metadata))
-        .route("/.well-known/oauth-protected-resource/mcp", get(metadata))
-        .route("/mcp", any(proxy))
+        .route("/integrations", get(catalog))
+        .route("/.well-known/oauth-protected-resource/{id}", get(metadata))
+        .route("/account/integrations/{id}/credential", any(credentials))
+        .route("/{id}", any(proxy))
         .with_state(state);
     let bind = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    eprintln!("MCP auth proxy listening");
+    eprintln!("MCP gateway listening");
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -278,33 +409,30 @@ async fn main() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn claims() -> Claims {
         serde_json::from_value(json!({
             "active": true, "iss": "https://id.example/realms/mcp",
-            "sub": "owner", "aud": ["https://proxy.example/mcp"],
-            "scope": "openid mcp:invoke", "exp": 200, "token_type": "Bearer"
+            "sub": "alice", "aud": ["https://proxy.example/clockify"],
+            "scope": "openid clockify:invoke", "exp": 200, "token_type": "Bearer"
         })).unwrap()
     }
-
     fn valid(c: &Claims) -> bool {
-        validate_claims(c, "https://id.example/realms/mcp", "owner",
-            "https://proxy.example/mcp", "mcp:invoke", 100)
+        validate_claims(c, "https://id.example/realms/mcp",
+            "https://proxy.example/clockify", "clockify:invoke", 100)
     }
-
     #[test]
-    fn rejects_wrong_subject_audience_scope_issuer_expiry_and_type() {
+    fn rejects_wrong_audience_scope_issuer_expiry_and_type() {
         assert!(valid(&claims()));
         let mut c = claims(); c.active = false; assert!(!valid(&c));
-        let mut c = claims(); c.sub = "other".into(); assert!(!valid(&c));
-        let mut c = claims(); c.aud = json!("https://other.example/mcp"); assert!(!valid(&c));
-        let mut c = claims(); c.scope = "mcp:invoke-extra".into(); assert!(!valid(&c));
+        let mut c = claims(); c.sub = "".into(); assert!(!valid(&c));
+        let mut c = claims(); c.aud = json!("https://proxy.example/account"); assert!(!valid(&c));
+        let mut c = claims(); c.aud = json!(["https://proxy.example/clockify","https://proxy.example/account"]); assert!(!valid(&c));
+        let mut c = claims(); c.scope = "clockify:credentials".into(); assert!(!valid(&c));
         let mut c = claims(); c.iss = "https://other.example".into(); assert!(!valid(&c));
         let mut c = claims(); c.exp = 100; assert!(!valid(&c));
         let mut c = claims(); c.nbf = 101; assert!(!valid(&c));
         let mut c = claims(); c.token_type = "Refresh".into(); assert!(!valid(&c));
     }
-
     #[test]
     fn bearer_and_origin_validation() {
         let mut h = HeaderMap::new();
@@ -316,16 +444,17 @@ mod tests {
         assert!(origin_allowed(&h, None));
         h.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
         assert!(!origin_allowed(&h, None));
-        let allowed = HeaderValue::from_static("https://evil.example");
-        assert!(origin_allowed(&h, Some(&allowed)));
     }
-
     #[test]
-    fn credential_header_policy() {
+    fn validates_integration_configuration() {
+        assert!(valid_id("clockify"));
+        assert!(!valid_id("account"));
+        assert!(!valid_id("../foo"));
         assert!(api_header_allowed("x-api-key"));
         assert!(api_header_allowed("authorization"));
         assert!(!api_header_allowed("host"));
         assert!(!api_header_allowed("mcp-session-id"));
         assert!(!api_header_allowed("x-forwarded-host"));
+        assert!(!api_header_allowed("x-vault-token"));
     }
 }

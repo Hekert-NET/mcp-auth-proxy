@@ -6,7 +6,8 @@ services:
       - "127.0.0.1:8080:8080"
     secrets:
       - introspection_secret
-      - upstream_key
+      - database_url
+      - bao_token
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -17,5 +18,7 @@ services:
 secrets:
   introspection_secret:
     file: ./secrets/introspection_secret
-  upstream_key:
-    file: ./secrets/upstream_key
+  database_url:
+    file: ./secrets/database_url
+  bao_token:
+    file: ./secrets/bao_token
