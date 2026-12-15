@@ -49,7 +49,10 @@ pub async fn register(
         app.cfg.integrations.get(*id).map(|integration| (*client_id, integration.scope.as_str()))
     ).collect();
     let selected = match req.scope.as_deref() {
-        Some(scope) => enabled.iter().find(|(_, allowed)| scope.trim() == *allowed),
+        Some(scope) => {
+            let requested: Vec<_> = scope.split_ascii_whitespace().filter(|s| *s != "openid").collect();
+            enabled.iter().find(|(_, allowed)| requested.as_slice() == [*allowed])
+        },
         None if enabled.len() == 1 => enabled.first(),
         None => None,
     };
