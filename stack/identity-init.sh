@@ -48,12 +48,8 @@ echo "Keycloak username-only registration profile verified."
 # returns metadata for this profile but cannot create or edit Keycloak clients.
 # No change to the confidential portal account or existing Clockify client.
 realm="$base/admin/realms/mcp"
-public_base="$(admin "$realm" | jq -er '.attributes.frontendUrl // empty')" || public_base=""
-if [[ -z "$public_base" ]]; then
-  public_base="$(printenv PUBLIC_BASE_URL)"
-fi
+public_base="$(printenv PUBLIC_BASE_URL)"
 public_base="${public_base%/}"
-public_base="${public_base%/auth}"
 public_client=clockify-chatgpt
 callback=https://chatgpt.com/connector_platform_oauth_redirect
 resource="$public_base/clockify"
@@ -82,6 +78,21 @@ jq -e --arg redirect "$callback" '
   (.serviceAccountsEnabled|not) and (.fullScopeAllowed|not) and .redirectUris == [$redirect]
 ' <<< "$profile" >/dev/null
 public_id=$(jq -er .id <<< "$profile")
+available_scopes="$(admin "$realm/client-scopes")"
+for required in basic clockify:invoke; do
+  scope_id="$(jq -er --arg name "$required" '[.[]|select(.name==$name)] | if length==1 then .[0].id else error("Expected one managed scope") end' <<< "$available_scopes")"
+  admin -X PUT "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
+done
+# Keycloak may attach realm defaults to newly created clients. Remove them
+# only from this exact managed profile before the ingress can start.
+defaults="$(admin "$realm/clients/$public_id/default-client-scopes")"
+while IFS= read -r scope_id; do
+  admin -X DELETE "$realm/clients/$public_id/default-client-scopes/$scope_id" >/dev/null
+done < <(jq -r '.[]|select(.name!="basic" and .name!="clockify:invoke")|.id' <<< "$defaults")
+optional="$(admin "$realm/clients/$public_id/optional-client-scopes")"
+while IFS= read -r scope_id; do
+  admin -X DELETE "$realm/clients/$public_id/optional-client-scopes/$scope_id" >/dev/null
+done < <(jq -r '.[]|.id' <<< "$optional")
 admin "$realm/clients/$public_id/default-client-scopes" |
   jq -e 'map(.name) | sort == ["basic","clockify:invoke"]' >/dev/null
 admin "$realm/clients/$public_id/optional-client-scopes" | jq -e 'length == 0' >/dev/null
