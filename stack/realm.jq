@@ -28,7 +28,7 @@ def attr($name;$required):
   client("gateway-account";$portal;($base+"/account/callback");"clockify:credentials";($base+"/account")),
   client("clockify-mcp";$mcp;"https://chatgpt.com/connector_platform_oauth_redirect";"clockify:invoke";($base+"/clockify"))
  ],
- components:{"org.keycloak.userprofile.UserProfileProvider":[{name:"declarative-user-profile",providerId:"declarative-user-profile",config:{kcUserProfileConfig:[({attributes:[attr("username";true),attr("email";false),attr("firstName";false),attr("lastName";false)],unmanagedAttributePolicy:"DISABLED"}|tojson)]}}]},
+ components:{"org.keycloak.userprofile.UserProfileProvider":[{name:"declarative-user-profile",providerId:"declarative-user-profile",config:{"kc.user.profile.config":[({attributes:[attr("username";true),attr("email";false),attr("firstName";false),attr("lastName";false)],unmanagedAttributePolicy:"DISABLED"}|tojson)]}}]},
  identityProviders:(if ($google|length)>0 and ($googleSecret|length)>0 then
  [{alias:"google",providerId:"google",enabled:true,trustEmail:false,firstBrokerLoginFlowAlias:"first broker login",
    config:{clientId:$google,clientSecret:$googleSecret,defaultScope:"openid email profile",syncMode:"IMPORT"}}] else [] end)
