@@ -145,9 +145,10 @@ try{
   try {
     await page.goto(auth.href);
     phase='consent';
-    await page.locator('#kc-oauth-form [name="accept"], #kc-login').first().waitFor({timeout:15000});
-    const consent=page.locator('#kc-oauth-form [name="accept"]');
-    await consent.click({timeout:10000});
+    // Keycloak's bundled consent template has an accept control, but no form ID.
+    // Do not match the same #kc-login ID on the separate sign-in form.
+    const consent=page.locator('form [name="accept"]#kc-login');
+    await consent.click({timeout:15000});
     await page.getByText('Local CI callback captured').waitFor({timeout:15000});
     phase='callback';
     if (!callbackHit || callbackHit.searchParams.get('state')!==state ||
