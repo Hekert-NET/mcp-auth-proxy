@@ -9,6 +9,10 @@ struct Fake {
     entries: Vec<Value>,
     posted_forms: Vec<HashMap<String, String>>,
     posted_entries: Vec<Value>,
+    put_forms: Vec<HashMap<String, String>>,
+    files: HashMap<String, String>,
+    /// Simulate a Clockify that ignores changeFields and changes the amount.
+    mangle: bool,
     next: u32,
 }
 type Shared = Arc<Mutex<Fake>>;
@@ -87,6 +91,28 @@ async fn fake(State(s): State<Shared>, method: M, uri: Uri, headers: axum::http:
                 ("DELETE", Some(i)) => { st.entries.remove(i); StatusCode::NO_CONTENT.into_response() }
                 _ => StatusCode::NOT_FOUND.into_response(),
             }
+        }
+        ("PUT", p) if p.starts_with("expenses/") => {
+            let id = p["expenses/".len()..].to_owned();
+            let f = form_fields(&body);
+            st.next += 1;
+            let file_id = format!("f{}", st.next);
+            let (mangle, file) = (st.mangle, f.get("file").cloned());
+            let Some(i) = st.expenses.iter().position(|e| e["id"] == id.as_str()) else { return StatusCode::NOT_FOUND.into_response() };
+            if f.get("changeFields").map(String::as_str) == Some("FILE") {
+                if let Some(content) = file {
+                    st.expenses[i]["fileId"] = json!(file_id);
+                    st.files.insert(file_id, content);
+                }
+            }
+            if mangle { st.expenses[i]["total"] = json!(1); }
+            let row = st.expenses[i].clone();
+            st.put_forms.push(f);
+            json(row)
+        }
+        ("GET", p) if p.starts_with("expenses/") && p.contains("/files/") => {
+            let fid = p.rsplit('/').next().unwrap();
+            match st.files.get(fid) { Some(b) => b.clone().into_response(), None => StatusCode::NOT_FOUND.into_response() }
         }
         ("DELETE", p) if p.starts_with("expenses/") => {
             let id = &p["expenses/".len()..];
@@ -241,4 +267,80 @@ async fn workspaces_can_be_listed_and_chosen() {
     assert_eq!(other["result"]["structuredContent"]["gegevens"][0]["id"], "q1");
     let mcp::Reply::Message(foreign) = mcp::respond(&http, &key, &ep, "", &call("w9")).await else { panic!() };
     assert_eq!(foreign["result"]["isError"], true);
+}
+
+fn pdf_b64(text: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(format!("%PDF-1.4\n{text}\n%%EOF\n"))
+}
+
+async fn booked_parking(ep: &Endpoints) -> Value {
+    tool(ep, "clockify_expense_boeken", json!({"bedrag": "21.78", "omschrijving": "Claude abonnement",
+        "project_id": "p2", "categorie_id": "park", "datum": "2026-11-20"})).await.unwrap();
+    let list = tool(ep, "clockify_expenses_ophalen", json!({"vanaf": "2026-11-20", "tot": "2026-11-20"})).await.unwrap();
+    list["expenses"][0].clone()
+}
+
+#[tokio::test]
+async fn receipt_is_attached_to_the_same_expense_and_opens() {
+    let (ep, st) = start().await;
+    let item = booked_parking(&ep).await;
+    assert_eq!(item["heeft_bijlage"], false);
+    let out = tool(&ep, "clockify_expense_bijlage_toevoegen", json!({"id": item["id"], "datum": "2026-11-20",
+        "versie": item["versie"], "bestand_base64": pdf_b64("factuur"), "bestandsnaam": "Claude nov.pdf"})).await.unwrap();
+    assert_eq!(out["id"], item["id"]);
+    assert_eq!(out["bijlage_opent"], true);
+    assert_eq!(out["identiek"], true);
+    assert_eq!(out["vervangen"], false);
+    let put = st.lock().unwrap().put_forms[0].clone();
+    assert_eq!(put["changeFields"], "FILE");
+    assert_eq!(put["amount"], "21.78");
+    assert_eq!(put["categoryId"], "park");
+    assert_eq!(put["projectId"], "p2");
+    assert_eq!(put["date"], "2026-11-20T00:00:00Z");
+    assert_eq!(put["notes"], "Claude abonnement");
+    assert!(put["file"].starts_with("%PDF-"));
+    let list = tool(&ep, "clockify_expenses_ophalen", json!({"vanaf": "2026-11-01", "tot": "2026-11-30"})).await.unwrap();
+    let after = &list["expenses"].as_array().unwrap();
+    assert_eq!(after.len(), 1, "no second expense");
+    assert_eq!(after[0]["heeft_bijlage"], true);
+    assert_eq!(after[0]["bijlage_id"], out["bijlage_id"]);
+    for k in ["id", "datum", "project_id", "categorie_id", "totaal", "hoeveelheid", "omschrijving"] { assert_eq!(after[0][k], item[k], "{k}"); }
+    // A second receipt never silently overwrites the first one.
+    let again = tool(&ep, "clockify_expense_bijlage_toevoegen", json!({"id": item["id"], "datum": "2026-11-20",
+        "versie": after[0]["versie"], "bestand_base64": pdf_b64("nieuw")})).await.unwrap_err();
+    assert!(again.message.contains("al een bijlage"), "{}", again.message);
+    assert_eq!(st.lock().unwrap().put_forms.len(), 1);
+    let replaced = tool(&ep, "clockify_expense_bijlage_toevoegen", json!({"id": item["id"], "datum": "2026-11-20",
+        "versie": after[0]["versie"], "bestand_base64": pdf_b64("nieuw"), "vervangen": true})).await.unwrap();
+    assert_eq!(replaced["vervangen"], true);
+    assert_ne!(replaced["bijlage_id"], out["bijlage_id"]);
+}
+
+#[tokio::test]
+async fn receipt_input_is_checked_before_any_write() {
+    let (ep, st) = start().await;
+    let item = booked_parking(&ep).await;
+    let base = |extra: Value| { let mut a = json!({"id": item["id"], "datum": "2026-11-20", "versie": item["versie"]});
+        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); a };
+    let only_id = tool(&ep, "clockify_expense_bijlage_toevoegen", base(json!({"bestand": {"file_id": "file-abc"}}))).await.unwrap_err();
+    assert!(only_id.message.contains("geen upload"), "{}", only_id.message);
+    let html = { use base64::Engine as _; base64::engine::general_purpose::STANDARD.encode("<html>niet een pdf</html>") };
+    assert!(tool(&ep, "clockify_expense_bijlage_toevoegen", base(json!({"bestand_base64": html}))).await.unwrap_err().message.contains("geen volledige pdf"));
+    assert!(tool(&ep, "clockify_expense_bijlage_toevoegen", base(json!({}))).await.is_err());
+    assert!(tool(&ep, "clockify_expense_bijlage_toevoegen", base(json!({"bestand": {"download_url": "https://127.0.0.1/x.pdf"}}))).await
+        .unwrap_err().message.contains("openbaar"));
+    assert!(tool(&ep, "clockify_expense_bijlage_toevoegen", base(json!({"bestand_base64": pdf_b64("x"), "versie": "0".repeat(64)}))).await
+        .unwrap_err().message.contains("gewijzigd"));
+    assert!(st.lock().unwrap().put_forms.is_empty(), "nothing may be written after a validation error");
+}
+
+#[tokio::test]
+async fn receipt_reports_a_changed_amount() {
+    let (ep, st) = start().await;
+    let item = booked_parking(&ep).await;
+    st.lock().unwrap().mangle = true;
+    let e = tool(&ep, "clockify_expense_bijlage_toevoegen", json!({"id": item["id"], "datum": "2026-11-20",
+        "versie": item["versie"], "bestand_base64": pdf_b64("x")})).await.unwrap_err();
+    assert!(e.message.contains("bedrag") && e.message.contains("niet opnieuw"), "{}", e.message);
 }
