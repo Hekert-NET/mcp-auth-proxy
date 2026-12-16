@@ -66,6 +66,8 @@ fn provider_fault(status: u16, body: &[u8]) -> Fault {
                 "billable" => "declarabel",
                 "notes" => "omschrijving",
                 "taskId" | "task_id" => "taak",
+                "file" => "bestand",
+                "changeFields" | "change_fields" => "gewijzigde velden",
                 _ => return None,
             })
         };
@@ -109,6 +111,20 @@ pub enum Body {
     None,
     Json(Value),
     Form(Vec<(&'static str, String)>),
+    /// Multipart text fields plus one PDF as the `file` part: (fields, file name, bytes).
+    Upload(Vec<(&'static str, String)>, String, Vec<u8>),
+}
+
+/// Read a response body of at most `limit` bytes within `secs` seconds.
+async fn read_limited(mut response: reqwest::Response, limit: usize, secs: u64) -> R<Vec<u8>> {
+    let started = Instant::now();
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Fault::new("Bestand niet volledig ontvangen."))? {
+        if data.len() + chunk.len() > limit { return fail("Bestand is te groot."); }
+        if started.elapsed().as_secs() > secs { return fail("Bestand kwam te traag binnen."); }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
 }
 
 async fn request(http: &Client, key: &HeaderValue, method: Method, url: Url, query: &[(&str, String)], body: Body) -> R<Option<Value>> {
@@ -116,7 +132,7 @@ async fn request(http: &Client, key: &HeaderValue, method: Method, url: Url, que
     let mut req = http.request(method.clone(), url)
         .header("x-api-key", key.clone())
         .header("accept", "application/json")
-        .timeout(std::time::Duration::from_secs(15));
+        .timeout(std::time::Duration::from_secs(if matches!(body, Body::Upload(..)) { 60 } else { 15 }));
     if !query.is_empty() { req = req.query(query); }
     req = match body {
         Body::None => req,
@@ -125,6 +141,13 @@ async fn request(http: &Client, key: &HeaderValue, method: Method, url: Url, que
             let mut form = reqwest::multipart::Form::new();
             for (k, v) in fields { form = form.text(k, v); }
             req.multipart(form)
+        }
+        Body::Upload(fields, name, bytes) => {
+            let mut form = reqwest::multipart::Form::new();
+            for (k, v) in fields { form = form.text(k, v); }
+            let part = reqwest::multipart::Part::bytes(bytes).file_name(name).mime_str("application/pdf")
+                .map_err(|_| Fault::new("Bestand kon niet worden verstuurd."))?;
+            req.multipart(form.part("file", part))
         }
     };
     let unreliable = || Fault::new("Geen betrouwbaar antwoord van Clockify. Controleer een boeking in Clockify vóór een nieuwe poging.");
@@ -199,6 +222,16 @@ impl<'a> Clockify<'a> {
     pub async fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Body) -> R<Option<Value>> {
         let url = base_join(&self.ep.api, &format!("workspaces/{}/{}", self.workspace, path))?;
         request(self.http, self.key, method, url, query, body).await
+    }
+    /// Raw bytes of a workspace resource (e.g. an expense receipt), at most `limit` bytes.
+    pub async fn download(&self, path: &str, limit: usize) -> R<Vec<u8>> {
+        let url = base_join(&self.ep.api, &format!("workspaces/{}/{}", self.workspace, path))?;
+        let response = self.http.get(url).header("x-api-key", self.key.clone()).header("accept", "*/*")
+            .timeout(std::time::Duration::from_secs(30)).send().await
+            .map_err(|_| Fault::new("Geen betrouwbaar antwoord van Clockify bij het openen van de bijlage."))?;
+        let status = response.status();
+        if !status.is_success() { return Err(provider_fault(status.as_u16(), &[])); }
+        read_limited(response, limit, 30).await
     }
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> R<Value> {
         self.call(Method::GET, path, query, Body::None).await?.ok_or_else(|| Fault::new("Onverwacht antwoord van Clockify."))
@@ -352,7 +385,7 @@ pub fn text(v: Option<&Value>, max: usize) -> String {
     collapsed.chars().take(max).collect()
 }
 
-fn reference(row: &Value, name: &str) -> Option<String> {
+pub fn reference(row: &Value, name: &str) -> Option<String> {
     match row.get(name) {
         Some(Value::Object(o)) => o.get("id").and_then(Value::as_str).map(str::to_owned),
         _ => row.get(format!("{name}Id")).and_then(Value::as_str).map(str::to_owned),
@@ -694,7 +727,13 @@ pub fn expense_locked(row: &Value) -> bool {
         || matches!(row.get("approvalStatus").and_then(Value::as_str), Some("APPROVED" | "PENDING"))
 }
 
+/// Receipt file id of an expense, if it has one.
+pub fn expense_file(row: &Value) -> Option<String> {
+    row.get("fileId").and_then(Value::as_str).filter(|f| !f.is_empty()).map(str::to_owned)
+}
+
 pub fn expense_summary(row: &Value, day: NaiveDate) -> Value {
+    let file = expense_file(row);
     let num = |k: &str| row.get(k).filter(|v| v.is_number()).cloned().unwrap_or(Value::Null);
     json!({
         "id": row.get("id"), "datum": day.to_string(),
@@ -702,6 +741,7 @@ pub fn expense_summary(row: &Value, day: NaiveDate) -> Value {
         "hoeveelheid": num("quantity"), "totaal": num("total"),
         "declarabel": row.get("billable").filter(|v| v.is_boolean()).cloned().unwrap_or(Value::Null),
         "vergrendeld": expense_locked(row), "omschrijving": text(row.get("notes"), 300), "versie": version(row),
+        "heeft_bijlage": file.is_some(), "bijlage_id": file,
     })
 }
 
