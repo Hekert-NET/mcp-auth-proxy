@@ -1,5 +1,6 @@
 //! The Clockify tools, with the same names and arguments as agentworker's
-//! (without Google Maps, receipt attachments and agentworker's booking codes).
+//! (without Google Maps and agentworker's booking codes). Receipts are attached as
+//! PDF to an existing expense with clockify_expense_bijlage_toevoegen.
 use super::*;
 
 const S: &str = "string";
@@ -11,6 +12,8 @@ struct Spec {
     required: &'static [&'static str],
     read_only: bool,
     destructive: bool,
+    /// Extra tool descriptor metadata (e.g. ChatGPT file parameters).
+    meta: Option<Value>,
 }
 
 fn specs() -> Vec<Spec> {
@@ -24,7 +27,7 @@ fn specs() -> Vec<Spec> {
                 geen opdrachten. Volg volgende_pagina; bij meerdere project- of taakmatches vraag je eerst een genummerde keuze.",
             properties: json!({"soort": {"type": S, "enum": ["werkruimtes","projecten","taken","clients","gebruikers","categorieen","tags"]},
                 "pagina": {"type": "integer", "minimum": 1}, "zoek": s, "client_id": s, "project_id": s}),
-            required: &["soort"], read_only: true, destructive: false,
+            required: &["soort"], read_only: true, destructive: false, meta: None,
         },
         Spec {
             name: "clockify_tijd_boeken",
@@ -32,13 +35,13 @@ fn specs() -> Vec<Spec> {
                 (of ISO met offset); maximaal 24 uur. Het resultaat bevat de teruggelezen tijden en meldt een afwijking. \
                 Na een onbekende uitkomst eerst in Clockify controleren, nooit blind opnieuw boeken.",
             properties: json!({"project_id": s, "taak_id": s, "start": s, "einde": s, "omschrijving": s, "declarabel": b}),
-            required: &["project_id", "start", "einde", "omschrijving"], read_only: false, destructive: false,
+            required: &["project_id", "start", "einde", "omschrijving"], read_only: false, destructive: false, meta: None,
         },
         Spec {
             name: "clockify_tijd_ophalen",
             description: "Lees één bestaande eigen afgeronde tijdboeking met oorspronkelijke omschrijving en versie, \
                 nodig voor inkorten, splitsen, omschrijven of verwijderen. Tijdboeking-ids staan in clockify_rapport (soort uren). Alleen lezen.",
-            properties: json!({"id": s}), required: &["id"], read_only: true, destructive: false,
+            properties: json!({"id": s}), required: &["id"], read_only: true, destructive: false, meta: None,
         },
         Spec {
             name: "clockify_tijd_inkorten",
@@ -46,7 +49,7 @@ fn specs() -> Vec<Spec> {
                 oorspronkelijke interval. Met rest_project_id boek je het exacte restant op dat actieve project, met behoud van \
                 omschrijving, tags en declarabel. Eerst inkorten, dan restant boeken; stop na een onbekende of gedeeltelijke uitkomst.",
             properties: json!({"id": s, "versie": s, "einde": s, "rest_project_id": s}),
-            required: &["id", "versie", "einde"], read_only: false, destructive: true,
+            required: &["id", "versie", "einde"], read_only: false, destructive: true, meta: None,
         },
         Spec {
             name: "clockify_tijd_verwijderen",
@@ -56,7 +59,7 @@ fn specs() -> Vec<Spec> {
             properties: json!({"id": s, "versie": s, "vervangingen": {"type": "array", "minItems": 1, "maxItems": 10,
                 "items": {"type": "object", "properties": {"project_id": s, "start": s, "einde": s},
                     "required": ["project_id","start","einde"], "additionalProperties": false}}}),
-            required: &["id", "versie"], read_only: false, destructive: true,
+            required: &["id", "versie"], read_only: false, destructive: true, meta: None,
         },
         Spec {
             name: "clockify_tijd_omschrijven",
@@ -64,15 +67,16 @@ fn specs() -> Vec<Spec> {
                 clockify_tijd_ophalen. Start, einde, project, taak en declarabel blijven gelijk. De omschrijving vervangt de oude \
                 volledig; tag_ids vervangt alle tags (lege lijst wist ze).",
             properties: json!({"id": s, "versie": s, "omschrijving": s, "tag_ids": {"type": "array", "items": s, "maxItems": 50}}),
-            required: &["id", "versie"], read_only: false, destructive: true,
+            required: &["id", "versie"], read_only: false, destructive: true, meta: None,
         },
         Spec {
             name: "clockify_expenses_ophalen",
             description: "Lees eigen Clockify-expenses (declaraties en kilometers) over inclusieve datums (JJJJ-MM-DD, maximaal 31 dagen), \
                 optioneel per project of categorie: id, datum, project, categorie, hoeveelheid, totaal, declarabel, vergrendeld, \
-                omschrijving en versie. Alleen lezen; gebruik id, datum en versie voor clockify_expense_verwijderen.",
+                omschrijving, versie, heeft_bijlage en bijlage_id. Alleen lezen; gebruik id, datum en versie voor \
+                clockify_expense_verwijderen of clockify_expense_bijlage_toevoegen.",
             properties: json!({"vanaf": s, "tot": s, "project_id": s, "categorie_id": s}),
-            required: &["vanaf", "tot"], read_only: true, destructive: false,
+            required: &["vanaf", "tot"], read_only: true, destructive: false, meta: None,
         },
         Spec {
             name: "clockify_expense_boeken",
@@ -80,7 +84,7 @@ fn specs() -> Vec<Spec> {
                 bedrag; categorie met tarief: hoeveelheid. Beide als tekst met decimale punt (bijv. 12.50). Datum is JJJJ-MM-DD. \
                 Kilometers boek je met clockify_rit_boeken. Na een fout eerst Clockify controleren.",
             properties: json!({"project_id": s, "categorie_id": s, "datum": s, "bedrag": s, "hoeveelheid": s, "omschrijving": s, "declarabel": b}),
-            required: &["project_id", "categorie_id", "datum", "omschrijving"], read_only: false, destructive: false,
+            required: &["project_id", "categorie_id", "datum", "omschrijving"], read_only: false, destructive: false, meta: None,
         },
         Spec {
             name: "clockify_rit_boeken",
@@ -90,14 +94,31 @@ fn specs() -> Vec<Spec> {
                 Vraag project, kilometercategorie en datum als die ontbreken. Na een (gedeeltelijke) fout eerst Clockify controleren.",
             properties: json!({"heen_kilometers": s, "terug_kilometers": s, "heen_omschrijving": s, "terug_omschrijving": s,
                 "project_id": s, "categorie_id": s, "datum": s, "declarabel": b}),
-            required: &["heen_kilometers", "heen_omschrijving", "project_id", "categorie_id", "datum"], read_only: false, destructive: false,
+            required: &["heen_kilometers", "heen_omschrijving", "project_id", "categorie_id", "datum"], read_only: false, destructive: false, meta: None,
         },
         Spec {
             name: "clockify_expense_verwijderen",
             description: "Verwijder één eigen, niet-vergrendelde expense na een duidelijke verwijderopdracht, met id, datum en versie uit \
                 clockify_expenses_ophalen. Aanpassen = verwijderen en daarna opnieuw boeken. Onbekende uitkomst: stop en controleer Clockify.",
             properties: json!({"id": s, "datum": s, "versie": s}),
+            required: &["id", "datum", "versie"], read_only: false, destructive: true, meta: None,
+        },
+        Spec {
+            name: "clockify_expense_bijlage_toevoegen",
+            description: "Voeg een pdf (bon of factuur) toe aan één bestaande eigen, niet-vergrendelde expense, met id, datum en \
+                versie uit clockify_expenses_ophalen. Er komt geen nieuwe expense bij: alleen de bijlage verandert; bedrag, datum, \
+                project, categorie en omschrijving blijven gelijk en worden teruggelezen. Geef het bestand als 'bestand' (een \
+                bestand uit de chat, met download_url) of als bestand_base64 (max. ca. 1,5 MB). Een bestands-id zonder download_url \
+                is geen upload. Een bestaande bijlage wordt alleen met vervangen=true overschreven. Onbekende uitkomst: eerst \
+                Clockify controleren, niet blind herhalen.",
+            properties: json!({"id": s, "datum": s, "versie": s,
+                "bestand": {"type": "object", "description": "Bestand uit de chat (ChatGPT file param).",
+                    "properties": {"download_url": s, "file_id": s}, "additionalProperties": true},
+                "bestand_base64": {"type": S, "description": "De pdf als base64 (zonder of met data:-prefix)."},
+                "bestandsnaam": {"type": S, "description": "Optioneel, bijv. bon-2026-11-20.pdf."},
+                "vervangen": {"type": "boolean", "description": "Alleen true als een bestaande bijlage overschreven mag worden."}}),
             required: &["id", "datum", "versie"], read_only: false, destructive: true,
+            meta: Some(json!({"openai/fileParams": ["bestand"]})),
         },
         Spec {
             name: "clockify_rapport",
@@ -107,7 +128,7 @@ fn specs() -> Vec<Spec> {
                 categorie kiezen; unieke_dagen telt datums, niet ritten. Een fout is geen nulresultaat.",
             properties: json!({"soort": {"type": S, "enum": ["uren","expenses"]}, "vanaf": s, "tot": s, "project_id": s,
                 "client_id": s, "categorie_id": s, "collegas": b, "groeperen": {"type": S, "enum": GROUPINGS}}),
-            required: &["soort", "vanaf", "tot"], read_only: true, destructive: false,
+            required: &["soort", "vanaf", "tot"], read_only: true, destructive: false, meta: None,
         },
     ]
 }
@@ -119,12 +140,15 @@ pub fn list() -> Value {
         let mut properties = t.properties;
         properties[WORKSPACE_ARG] = json!({"type": S, "description":
             "Optioneel: id uit clockify_ophalen (soort werkruimtes). Zonder deze waarde de actieve Clockify-werkruimte."});
-        json!({
-        "name": t.name,
-        "description": t.description,
-        "inputSchema": {"type": "object", "properties": properties, "required": t.required, "additionalProperties": false},
-        "annotations": {"readOnlyHint": t.read_only, "destructiveHint": t.destructive, "idempotentHint": false, "openWorldHint": false},
-    })}).collect();
+        let mut tool = json!({
+            "name": t.name,
+            "description": t.description,
+            "inputSchema": {"type": "object", "properties": properties, "required": t.required, "additionalProperties": false},
+            "annotations": {"readOnlyHint": t.read_only, "destructiveHint": t.destructive, "idempotentHint": false, "openWorldHint": false},
+        });
+        if let Some(m) = t.meta { tool["_meta"] = m; }
+        tool
+    }).collect();
     json!({"tools": tools})
 }
 
@@ -187,6 +211,7 @@ pub async fn call(c: &Clockify<'_>, name: &str, args: &Value) -> R<Value> {
         "clockify_expense_boeken" => book_expense(c, &a).await,
         "clockify_rit_boeken" => book_trip(c, &a).await,
         "clockify_expense_verwijderen" => delete_expense(c, &a).await,
+        "clockify_expense_bijlage_toevoegen" => attach_receipt(c, &a).await,
         "clockify_rapport" => report(c, &a).await,
         _ => fail("Onbekende tool."),
     }
@@ -617,6 +642,206 @@ async fn delete_expense(c: &Clockify<'_>, a: &Args<'_>) -> R<Value> {
     Ok(json!({"id": id, "verwijderd": true, "controle": "afwezig in de volledige eigen expenselijst"}))
 }
 
+// ---- receipts -----------------------------------------------------------------------
+
+/// Largest receipt accepted (bytes). Base64 input is further bounded by the MCP body limit.
+const MAX_PDF: usize = 10 * 1024 * 1024;
+
+struct Pdf { name: String, bytes: Vec<u8> }
+
+fn pdf_name(raw: Option<&str>) -> String {
+    let clean: String = raw.unwrap_or("").chars()
+        .filter(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.')).take(100).collect();
+    let clean = clean.trim().trim_start_matches('.').trim().to_owned();
+    let stem = clean.strip_suffix(".pdf").or_else(|| clean.strip_suffix(".PDF")).unwrap_or(&clean).trim();
+    if stem.is_empty() { "bon.pdf".to_owned() } else { format!("{stem}.pdf") }
+}
+
+fn check_pdf(bytes: &[u8]) -> R<()> {
+    if bytes.is_empty() || bytes.len() > MAX_PDF { return fail("Geef een pdf van maximaal 10 MB."); }
+    // A PDF starts with %PDF- within the first 1024 bytes and ends with %%EOF.
+    let head = &bytes[..bytes.len().min(1024)];
+    let tail = &bytes[bytes.len().saturating_sub(2048)..];
+    if !head.windows(5).any(|w| w == b"%PDF-") || !tail.windows(5).any(|w| w == b"%%EOF") {
+        return fail("Het bestand is geen volledige pdf; er is niets gewijzigd.");
+    }
+    Ok(())
+}
+
+/// True only for publicly routable addresses (no loopback, private, link-local, CGNAT, ...).
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_broadcast() || v.is_documentation()
+                || v.is_unspecified() || v.is_multicast() || o[0] == 0 || o[0] >= 240
+                || (o[0] == 100 && (64..128).contains(&o[1])) || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (18..20).contains(&o[1])))
+        }
+        IpAddr::V6(v) => {
+            if let Some(m) = v.to_ipv4_mapped() { return public_ip(IpAddr::V4(m)); }
+            let s = v.segments();
+            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80 || (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x64 && s[1] == 0xff9b))
+        }
+    }
+}
+
+/// HTTPS URL on port 443 without credentials; the host is checked again after resolving.
+fn download_target(raw: &str) -> R<(Url, String)> {
+    let bad = || Fault::new("De download_url van het bestand is geen bruikbare https-link; er is niets gewijzigd.");
+    let url = Url::parse(raw.trim()).map_err(|_| bad())?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some_and(|p| p != 443)
+    {
+        return Err(bad());
+    }
+    let host = url.host_str().ok_or_else(bad)?.trim_start_matches('[').trim_end_matches(']').to_owned();
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") || host.ends_with(".internal") || host.ends_with(".local") {
+        return Err(bad());
+    }
+    Ok((url, host))
+}
+
+/// Fetch a chat file from its download link: public HTTPS only, pinned to the checked address, no redirects.
+async fn download_chat_file(raw: &str) -> R<Vec<u8>> {
+    let (url, host) = download_target(raw)?;
+    let refused = || Fault::new("De download_url van het bestand wijst niet naar een openbaar adres; er is niets gewijzigd.");
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 443)).await
+        .map_err(|_| Fault::new("De bestandslink kon niet worden opgezocht; er is niets gewijzigd."))?.collect();
+    if addrs.is_empty() || !addrs.iter().all(|a| public_ip(a.ip())) { return Err(refused()); }
+    let http = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().https_only(true)
+        .resolve(&host, addrs[0]).connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(30)).build()
+        .map_err(|_| Fault::new("Bestand kon niet worden opgehaald."))?;
+    let response = http.get(url).header("accept", "application/pdf, */*").send().await
+        .map_err(|_| Fault::new("Het bestand kon niet worden gedownload; er is niets gewijzigd."))?;
+    if response.status() != reqwest::StatusCode::OK {
+        return fail(format!("Het bestand kon niet worden gedownload (HTTP {}); er is niets gewijzigd.", response.status().as_u16()));
+    }
+    read_limited(response, MAX_PDF, 30).await
+}
+
+async fn receipt_input(a: &Args<'_>) -> R<Pdf> {
+    let bytes = match (a.raw("bestand"), a.s("bestand_base64")?) {
+        (Some(_), Some(_)) => return fail("Geef het bestand óf als 'bestand' óf als bestand_base64, niet beide."),
+        (None, None) => return fail("Geef de pdf mee als 'bestand' (bestand uit de chat) of als bestand_base64."),
+        (Some(f), None) => {
+            let o = f.as_object().ok_or_else(|| Fault::new("'bestand' moet een object met download_url zijn."))?;
+            match o.get("download_url").and_then(Value::as_str).filter(|u| !u.trim().is_empty()) {
+                Some(u) => download_chat_file(u).await?,
+                None => return fail("Alleen een bestands-id is geen upload: de pdf zelf is niet bij de server aangekomen. \
+                    Gebruik een client die het bestand meestuurt (download_url) of geef bestand_base64; er is niets gewijzigd."),
+            }
+        }
+        (None, Some(b64)) => {
+            use base64::Engine as _;
+            let body = b64.trim();
+            let body = if body.starts_with("data:") { body.split_once(',').map(|x| x.1).unwrap_or("") } else { body };
+            let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
+            if compact.len() > MAX_PDF / 3 * 4 + 4 { return fail("Geef een pdf van maximaal 10 MB."); }
+            base64::engine::general_purpose::STANDARD.decode(compact.as_bytes())
+                .map_err(|_| Fault::new("bestand_base64 is geen geldige base64; er is niets gewijzigd."))?
+        }
+    };
+    check_pdf(&bytes)?;
+    let name = a.s("bestandsnaam")?.or_else(|| a.raw("bestand").and_then(|f| f.get("file_name").or_else(|| f.get("name"))).and_then(Value::as_str));
+    Ok(Pdf { name: pdf_name(name), bytes })
+}
+
+/// Number as Clockify form text: whole numbers without decimals, else at most two.
+fn form_number(n: f64) -> String {
+    let rounded = (n * 100.0).round() / 100.0;
+    if rounded.fract() == 0.0 { format!("{}", rounded as i64) } else { format!("{rounded:.2}").trim_end_matches('0').to_owned() }
+}
+
+/// The fields that must stay the same when only the receipt changes.
+fn kept(row: &Value) -> Value {
+    let num = |k: &str| row.get(k).and_then(Value::as_f64);
+    json!({"userId": row.get("userId"), "date": row.get("date"), "projectId": reference(row, "project"),
+        "taskId": reference(row, "task"), "categoryId": reference(row, "category"), "notes": row.get("notes"),
+        "billable": row.get("billable"), "quantity": num("quantity"), "total": num("total")})
+}
+
+async fn attach_receipt(c: &Clockify<'_>, a: &Args<'_>) -> R<Value> {
+    let id = ident(a.req("id")?)?;
+    let day = a.req("datum")?;
+    date(day)?;
+    let want = version_arg(a, "de expenses met clockify_expenses_ophalen")?;
+    let replace = a.b("vervangen")?.unwrap_or(false);
+    let pdf = receipt_input(a).await?;
+    let find = || async {
+        Ok::<_, Fault>(own_expenses(c, day, day, None, None, None).await?.into_iter()
+            .find(|(r, _)| r.get("id").and_then(Value::as_str) == Some(&id)).map(|(r, _)| r))
+    };
+    let row = find().await?.ok_or_else(|| Fault::new("Deze expense staat niet op die datum bij jouw gebruiker; lees opnieuw."))?;
+    if version(&row) != want { return fail("De expense is gewijzigd; lees haar opnieuw en controleer de opdracht."); }
+    if expense_locked(&row) { return fail("Deze expense is vergrendeld of ingediend; voeg de bijlage in Clockify toe."); }
+    let previous = expense_file(&row);
+    if previous.is_some() && !replace {
+        return fail("Deze expense heeft al een bijlage; er is niets gewijzigd. Alleen met vervangen=true wordt die overschreven.");
+    }
+    // Clockify requires the full expense in the multipart PUT; changeFields limits the change to FILE.
+    // All other fields carry the current values, so nothing else changes even if changeFields were ignored.
+    let before = kept(&row);
+    let category = c.expense_category(before["categoryId"].as_str().unwrap_or("")).await
+        .map_err(|_| Fault::new("De categorie van deze expense is niet (meer) actief; voeg de bijlage in Clockify toe."))?;
+    let per_unit = category.get("hasUnitPrice").and_then(Value::as_bool) == Some(true);
+    // For a unit-price category `amount` is the quantity; otherwise the total, which Clockify keeps in cents.
+    let amount = if per_unit { before["quantity"].as_f64() } else { before["total"].as_f64().map(|t| t / 100.0) }
+        .filter(|n| *n > 0.0).ok_or_else(|| Fault::new("Bedrag van de expense is niet leesbaar; voeg de bijlage in Clockify toe."))?;
+    let raw_date = before["date"].as_str().unwrap_or("");
+    let when = if raw_date.len() == 10 { format!("{}T00:00:00Z", date(raw_date)?) } else { z(instant(raw_date)?) };
+    let notes = before["notes"].as_str().unwrap_or("");
+    if notes.chars().count() > 3000 { return fail("De omschrijving is te lang om veilig mee te sturen; voeg de bijlage in Clockify toe."); }
+    let billable = before["billable"].as_bool()
+        .ok_or_else(|| Fault::new("Declarabel van de expense is niet leesbaar; voeg de bijlage in Clockify toe."))?;
+    let mut fields: Vec<(&'static str, String)> = vec![
+        ("changeFields", "FILE".to_owned()), ("userId", ident_v(row.get("userId"))?), ("date", when),
+        ("categoryId", ident_v(before.get("categoryId"))?), ("amount", form_number(amount)),
+        ("billable", billable.to_string()), ("notes", notes.to_owned()),
+    ];
+    if let Some(p) = before["projectId"].as_str() { fields.push(("projectId", ident(p)?)); }
+    if let Some(t) = before["taskId"].as_str() { fields.push(("taskId", ident(t)?)); }
+    // Re-check just before writing: no change between the first read and the PUT.
+    if find().await?.map(|r| version(&r)) != Some(want) { return fail("De expense veranderde tijdens de controle; lees haar opnieuw."); }
+    let size = pdf.bytes.len();
+    let digest = format!("{:x}", Sha256::digest(&pdf.bytes));
+    let result = c.call(Method::PUT, &format!("expenses/{id}"), &[], Body::Upload(fields, pdf.name.clone(), pdf.bytes.clone())).await
+        .map_err(|f| Fault::new(format!("Bijlage niet bevestigd: {} Controleer de expense in Clockify; niet blind herhalen.", f.message)))?
+        .unwrap_or(Value::Null);
+    if result.get("id").and_then(Value::as_str).is_some_and(|r| r != id) {
+        return fail("Clockify gaf een ander expense-id terug; controleer Clockify. Niet opnieuw proberen.");
+    }
+    let after = find().await
+        .map_err(|f| Fault::new(format!("Bijlage verstuurd, maar teruglezen mislukte: {} Controleer Clockify; niet blind herhalen.", f.message)))?
+        .ok_or_else(|| Fault::new("Na het toevoegen staat de expense niet meer op die datum; controleer Clockify direct."))?;
+    let now = kept(&after);
+    let changed: Vec<&str> = [("userId", "gebruiker"), ("date", "datum"), ("projectId", "project"), ("taskId", "taak"),
+        ("categoryId", "categorie"), ("notes", "omschrijving"), ("billable", "declarabel"), ("quantity", "hoeveelheid"), ("total", "bedrag")]
+        .iter().filter(|(k, _)| before[*k] != now[*k]).map(|(_, l)| *l).collect();
+    if !changed.is_empty() {
+        return fail(format!("Let op: na het toevoegen van de bijlage wijkt de expense af in: {}. Corrigeer dit in Clockify; niet opnieuw proberen.", changed.join(", ")));
+    }
+    let Some(file) = expense_file(&after) else {
+        return fail("Clockify bevestigt geen bijlage bij deze expense; controleer Clockify vóór een nieuwe poging.");
+    };
+    if previous.as_deref() == Some(file.as_str()) {
+        return fail("De bijlage-id is onveranderd; Clockify heeft de nieuwe pdf mogelijk niet opgeslagen. Controleer Clockify.");
+    }
+    // Open the stored receipt again to show it is a readable PDF.
+    let (opens, identical) = match c.download(&format!("expenses/{id}/files/{}", ident(&file)?), MAX_PDF + 1024 * 1024).await {
+        Ok(b) => (check_pdf(&b).is_ok(), format!("{:x}", Sha256::digest(&b)) == digest),
+        Err(_) => (false, false),
+    };
+    let mut out = json!({"id": id, "datum": day, "heeft_bijlage": true, "bijlage_id": file, "bestandsnaam": pdf.name,
+        "bytes": size, "sha256": digest, "vervangen": previous.is_some(), "ongewijzigd": "datum, project, taak, categorie, omschrijving, declarabel, hoeveelheid en bedrag",
+        "bijlage_opent": opens, "identiek": identical, "versie": version(&after)});
+    if !opens { out["toelichting"] = json!("De bijlage staat bij de expense, maar kon niet als pdf worden teruggelezen; open haar in Clockify ter controle."); }
+    Ok(out)
+}
+
 // ---- reports ------------------------------------------------------------------------
 
 async fn report(c: &Clockify<'_>, a: &Args<'_>) -> R<Value> {
@@ -653,7 +878,7 @@ mod tests {
     fn tool_list_is_strict_and_annotated() {
         let list = list();
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         for t in tools {
             assert_eq!(t["inputSchema"]["additionalProperties"], false);
             assert!(t["annotations"]["readOnlyHint"].is_boolean());
@@ -662,6 +887,36 @@ mod tests {
         assert!(names.contains(&"clockify_rit_boeken") && names.contains(&"clockify_expense_boeken"));
         assert!(!names.iter().any(|n| n.contains("maps")));
         assert!(tools.iter().all(|t| t["inputSchema"]["properties"]["werkruimte_id"].is_object()));
+        let attach = tools.iter().find(|t| t["name"] == "clockify_expense_bijlage_toevoegen").unwrap();
+        assert_eq!(attach["_meta"]["openai/fileParams"][0], "bestand");
+        assert!(tools.iter().filter(|t| t["name"] != "clockify_expense_bijlage_toevoegen").all(|t| t.get("_meta").is_none()));
+    }
+
+    #[test]
+    fn download_links_must_be_public_https() {
+        for bad in ["http://example.com/a.pdf", "https://user:pw@example.com/a.pdf", "https://example.com:8443/a.pdf",
+            "https://localhost/a.pdf", "https://db.internal/x", "file:///etc/passwd", "niet een url"] {
+            assert!(download_target(bad).is_err(), "{bad}");
+        }
+        assert_eq!(download_target("https://files.example.com/x?sig=1").unwrap().1, "files.example.com");
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
+            "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(public_ip("93.184.216.34".parse().unwrap()) && public_ip("2606:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn receipt_names_and_numbers() {
+        assert_eq!(pdf_name(Some("Claude factuur nov.pdf")), "Claude factuur nov.pdf");
+        assert_eq!(pdf_name(Some("../../etc/passwd")), "etcpasswd.pdf");
+        assert_eq!(pdf_name(None), "bon.pdf");
+        assert_eq!(form_number(7.5), "7.5");
+        assert_eq!(form_number(13.0), "13");
+        assert_eq!(form_number(21.779999), "21.78");
+        assert!(check_pdf(b"%PDF-1.4\n...\n%%EOF\n").is_ok());
+        assert!(check_pdf(b"<html>%%EOF").is_err());
+        assert!(check_pdf(b"%PDF-1.4 afgebroken").is_err());
     }
 
     #[test]
