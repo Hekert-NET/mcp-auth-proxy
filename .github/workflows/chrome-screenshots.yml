@@ -1,0 +1,59 @@
+name: Chrome container screenshots
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - ".github/workflows/chrome-screenshots.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: mcr.microsoft.com/playwright:v1.56.1-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Google Chrome in the test container
+        run: |
+          set -euo pipefail
+          npm install --prefix /tmp/chrome-test --no-audit --no-fund playwright@1.56.1
+          /tmp/chrome-test/node_modules/.bin/playwright install chrome
+          google-chrome --version
+      - name: Capture the public site in Chrome
+        run: |
+          set -euo pipefail
+          mkdir -p screenshots
+          node <<'NODE'
+          const { chromium } = require('/tmp/chrome-test/node_modules/playwright');
+          const assert = require('node:assert/strict');
+          (async () => {
+            const browser = await chromium.launch({channel: 'chrome', headless: true});
+            try {
+              console.log('Chrome version:', browser.version());
+              const page = await browser.newPage({viewport: {width: 1440, height: 900}, deviceScaleFactor: 1});
+              const response = await page.goto('https://hekert.net/', {waitUntil:'load', timeout:45000});
+              assert.ok(response && response.ok(), 'Public website did not load successfully');
+              await page.locator('body').waitFor({state:'visible'});
+              await page.evaluate(() => document.fonts.ready);
+              await page.screenshot({path:'screenshots/01-desktop.png', animations:'disabled'});
+              await page.screenshot({path:'screenshots/02-full-page.png', fullPage:true, animations:'disabled'});
+              await page.setViewportSize({width:390,height:844});
+              await page.screenshot({path:'screenshots/03-narrow-viewport.png', animations:'disabled'});
+              console.log('Saved three screenshots from the containerized Chrome process.');
+            } finally {
+              await browser.close();
+            }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chrome-container-screenshots
+          path: screenshots/
+          if-no-files-found: warn
+          retention-days: 7
