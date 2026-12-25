@@ -1,4 +1,4 @@
-/* Registration UX only. Keycloak remains responsible for authorization and password policy. */
+/* Generates the password on sign-up and when choosing a new one. UX only. Keycloak remains responsible for authorization and password policy. */
 (() => {
   function randomPassword() {
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%_-';
@@ -14,9 +14,9 @@
     return value;
   }
   function setup() {
-    const form = document.getElementById('kc-register-form');
+    const form = document.getElementById('kc-register-form') || document.getElementById('kc-passwd-update-form');
     if (!form) return;
-    const password = form.querySelector('input[name="password"]');
+    const password = form.querySelector('input[name="password"], input[name="password-new"]');
     const confirm = form.querySelector('input[name="password-confirm"]');
     if (!password || !confirm || !window.isSecureContext || !window.crypto?.getRandomValues) return;
     const value = randomPassword();
@@ -33,7 +33,7 @@
     const panel = document.createElement('section');
     const title = document.createElement('h2'); title.textContent = 'Save your password';
     const message = document.createElement('p');
-    message.textContent = 'This generated password is shown once during registration. Save it now. There is no email recovery.';
+    message.textContent = 'This generated password is shown once. Save it now, for example in your password manager.';
     const output = document.createElement('input'); output.type = 'text'; output.readOnly = true;
     output.value = value; output.setAttribute('aria-label', 'Generated password'); output.autocomplete = 'off';
     const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy password';
