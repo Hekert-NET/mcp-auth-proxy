@@ -88,7 +88,7 @@ function App(){
  {state==='error'&&<article className="login"><p>Account unavailable.</p><button onClick={load}>Try again</button></article>}
  {state==='ready'&&(items.length?items.map(item=><Card key={item.id} item={item} expired={expired}/>):<p>No integrations available for this account.</p>)}
  {message&&<p role="status">{message}</p>}
- <footer><details><summary>Security & privacy</summary><p>Credentials are encrypted at rest but decrypted by the gateway when needed. Privileged infrastructure operators are still trusted. After signing out, the next sign-in asks for your password. Connected MCP clients stay connected.</p></details><p>Development preview · Do not enter real credentials in an unreviewed deployment.</p></footer></>;
+ <footer><details><summary>Security & privacy</summary><p>Credentials are encrypted at rest but decrypted by the gateway when needed. Privileged infrastructure operators are still trusted. After signing out, the next sign-in asks for your password. Connected MCP clients stay connected.</p></details></footer></>;
 }
 type Connect={integration:{id:string;name:string};signed_in:boolean;saved:boolean};
 function Steps({step}:{step:1|2}){
