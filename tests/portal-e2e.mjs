@@ -438,6 +438,8 @@ try{
     // Both without a portal session and with one, signing in again needs the password.
     for(const lost of [false,true]){
       phase='sign out, portal session lost='+lost;
+      // Signed in on screen first: the heading already shows while the session loads.
+      await p.getByRole('button',{name:'Sign out'}).waitFor({timeout:15000});
       if(lost)await again.clearCookies({name:'__Host-mcp_session'});
       await p.getByRole('button',{name:'Sign out'}).click();
       await p.getByRole('link',{name:/Sign in or create account/}).click();
