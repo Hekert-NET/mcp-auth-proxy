@@ -10,6 +10,8 @@ services:
       PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
       DATABASE_SERVER: ${DATABASE_SERVER:-postgres:5432}
       GATEWAY_DATABASE: ${GATEWAY_DATABASE:-gateway}
+      GATEWAY_DATABASE_PASSWORD: ${GATEWAY_DATABASE_PASSWORD:-}
+      KEYCLOAK_DATABASE_PASSWORD: ${KEYCLOAK_DATABASE_PASSWORD:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     volumes:
@@ -70,6 +72,8 @@ services:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://${DATABASE_SERVER:-postgres:5432}/keycloak
       KC_DB_USERNAME: keycloak
+      # Read from the file that setup writes; here only so a new password restarts this container.
+      KEYCLOAK_DATABASE_PASSWORD: ${KEYCLOAK_DATABASE_PASSWORD:-}
       KC_BOOTSTRAP_ADMIN_USERNAME: gateway-admin
       KC_HOSTNAME: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}/auth
       KC_HTTP_RELATIVE_PATH: /auth
@@ -121,6 +125,8 @@ services:
       PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
       BUNDLED_STACK: "true"
       DATABASE_URL_FILE: /runtime/database_url
+      # Part of the URL that setup writes; here only so a new password restarts this container.
+      GATEWAY_DATABASE_PASSWORD: ${GATEWAY_DATABASE_PASSWORD:-}
       BAO_URL: http://openbao:8200
       BAO_TOKEN_FILE: /runtime/bao_token
       OAUTH_INTROSPECTION_CLIENT_ID: gateway-resource

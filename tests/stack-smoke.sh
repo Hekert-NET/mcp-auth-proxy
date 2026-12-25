@@ -39,6 +39,17 @@ phase validate_compose
 docker compose config -q
 phase validate_caddy
 docker run --rm --cap-drop=ALL --security-opt no-new-privileges --entrypoint caddy "mcp-auth-proxy:$MCP_TAG" validate --config /app/stack/Caddyfile --adapter caddyfile
+phase database_passwords_from_settings
+setup_run() { docker run --rm --network none -u 0:0 -e PUBLIC_BASE_URL=https://localhost -e DATABASE_SERVER=db.test:5432 "$@"; }
+if setup_run -e GATEWAY_DATABASE_PASSWORD=x --entrypoint /bin/bash "mcp-auth-proxy:$MCP_TAG" /app/stack/setup.sh; then
+  echo "setup accepted an external database without password"; exit 1
+fi
+setup_run -e GATEWAY_DATABASE_PASSWORD='a@b:c/d%e' -e KEYCLOAK_DATABASE_PASSWORD='k$"x' --entrypoint /bin/bash "mcp-auth-proxy:$MCP_TAG" -ec '
+  # An earlier generated password must be replaced.
+  mkdir -p /bootstrap/pg; echo old > /bootstrap/pg/gateway_password
+  /bin/bash /app/stack/setup.sh
+  grep -Fqx "postgresql://gateway:a%40b%3Ac%2Fd%25e@db.test:5432/gateway?sslmode=disable" /bootstrap/gateway/database_url
+  grep -Fqx "k\$\"x" /bootstrap/keycloak/db_password'
 phase start_stack
 docker compose up -d --no-build --wait --wait-timeout 300
 curl -fsS http://127.0.0.1:18080/healthz
