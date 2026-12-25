@@ -47,11 +47,11 @@ try{
   await page.getByRole('button',{name:/Clockify.*Set up/}).click();
   await page.getByLabel('API key',{exact:true}).fill('fictional-ci-key');
   await page.getByRole('button',{name:'Save & continue'}).click();
-  await page.getByText('Credential saved. Connectivity has not been tested.',{exact:true}).waitFor();
+  await page.getByText('Your key is saved. We have not checked yet whether it works.',{exact:true}).waitFor();
   assert.deepEqual(observed,[{method:'PUT',origin,accepted:true}]);
   page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'Remove',exact:true}).click();
-  await page.getByText('Credential removed. Revoke the upstream key for immediate invalidation.',{exact:true}).waitFor();
+  await page.getByText('Your key is removed here. Want to stop it completely? Then delete it in the app it came from too.',{exact:true}).waitFor();
   assert.deepEqual(observed,[{method:'PUT',origin,accepted:true},{method:'DELETE',origin,accepted:true}]);
   assert.equal(connected,false);
   console.log('Browser regression passed: save and remove preserve same-origin CSRF headers.');
