@@ -82,6 +82,8 @@ services:
       KC_HEALTH_ENABLED: "true"
       KC_HTTP_MANAGEMENT_RELATIVE_PATH: /
       JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m"
+      # Confirmation mails, only to verified addresses. UPDATE_CREDENTIAL covers the first password of a new account and every change.
+      KC_SPI_EVENTS_LISTENER__EMAIL__INCLUDE_EVENTS: UPDATE_CREDENTIAL,REMOVE_CREDENTIAL
     volumes:
       - keycloak-config:/bootstrap:ro
       - keycloak-import:/opt/keycloak/data/import:ro
@@ -103,6 +105,9 @@ services:
     entrypoint: ["/bin/bash", "/app/stack/identity-init.sh"]
     environment:
       PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
+      # Mail is on as soon as there is a key for the mail API.
+      MAIL_ENABLED: ${MAIL_API_KEY:+true}
+      MAIL_FROM: ${MAIL_FROM:-}
     volumes:
       - keycloak-config:/bootstrap:ro
     networks: [auth]
@@ -113,6 +118,32 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: "no"
     mem_limit: 96m
+
+  # Keycloak speaks SMTP, the mail server has an HTTP API: this passes messages on. Without a key it does nothing.
+  mailer:
+    image: mcp-auth-proxy:${MCP_TAG:-local}
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        [ -n "$$MAIL_API_KEY" ] || exec sleep infinity
+        exec /usr/local/bin/mcp-auth-proxy mailer
+    environment:
+      MAIL_API_URL: ${MAIL_API_URL:-}
+      MAIL_API_KEY: ${MAIL_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    networks: [auth]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "[ -z \"$$MAIL_API_KEY\" ] || exec 3<>/dev/tcp/127.0.0.1/2525"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   mcp-auth-proxy:
     image: mcp-auth-proxy:${MCP_TAG:-local}
