@@ -8,7 +8,7 @@ database="${GATEWAY_DATABASE:-gateway}"
 [[ "$server" =~ ^[a-zA-Z0-9.-]+:[0-9]+$ ]] || { echo "Invalid DATABASE_SERVER, expected host:port"; exit 1; }
 [[ "$database" =~ ^[a-z][a-z0-9_]*$ ]] || { echo "Invalid GATEWAY_DATABASE"; exit 1; }
 for d in pg gateway keycloak import theme bao bao-data recovery; do mkdir -p "/bootstrap/$d"; done
-# Generate once; never replace a database password or encryption key on redeploy.
+# Generate once; never replace a generated secret or encryption key on redeploy.
 make_secret() {
   local f=$1
   if [[ ! -s "$f" ]]; then
@@ -17,14 +17,27 @@ make_secret() {
   fi
 }
 make_secret /bootstrap/pg/admin_password
-make_secret /bootstrap/pg/gateway_password
-make_secret /bootstrap/pg/keycloak_password
+# Database passwords come from the settings when given, so changing one there is enough. Only the bundled
+# PostgreSQL may use generated ones: an external server cannot know those.
+database_password() {
+  local f=$1 name=$2
+  if [[ -n "${!name:-}" ]]; then
+    printf '%s\n' "${!name}" > "$f.tmp"
+    mv "$f.tmp" "$f"
+  elif [[ "$server" != postgres:5432 ]]; then
+    echo "Missing $name: required with an external DATABASE_SERVER"; exit 1
+  else
+    make_secret "$f"
+  fi
+}
+database_password /bootstrap/pg/gateway_password GATEWAY_DATABASE_PASSWORD
+database_password /bootstrap/pg/keycloak_password KEYCLOAK_DATABASE_PASSWORD
 make_secret /bootstrap/keycloak/admin_password
 make_secret /bootstrap/gateway/introspection_secret
 make_secret /bootstrap/gateway/portal_secret
 make_secret /bootstrap/keycloak/mcp_client_secret
 install -m 0444 /bootstrap/pg/keycloak_password /bootstrap/keycloak/db_password
-printf 'postgresql://gateway:%s@%s/%s?sslmode=disable\n' "$(cat /bootstrap/pg/gateway_password)" "$server" "$database" > /bootstrap/gateway/database_url
+printf 'postgresql://gateway:%s@%s/%s?sslmode=disable\n' "$(jq -rR @uri /bootstrap/pg/gateway_password)" "$server" "$database" > /bootstrap/gateway/database_url
 install -m 0555 /app/stack/postgres-init.sh /bootstrap/pg/10-gateway.sh
 install -m 0444 /app/migrations/001_credentials.sql /bootstrap/pg/schema.sql
 # schema.sql must not run as an independent init script; move it outside the init directory's SQL glob.
