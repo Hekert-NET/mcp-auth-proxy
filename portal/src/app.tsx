@@ -46,20 +46,49 @@ function Card({item,expired}:{item:Integration;expired:()=>void}){
   </div>}
  </article>;
 }
+type Account={username:string;first_name:string;last_name:string;email:string;email_verified:boolean;pending_email:string};
+function Brand({children}:{children?:React.ReactNode}){
+ return <header className="brand"><a className="brand-name" href="/account"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></a>{children&&<div className="actions">{children}</div>}</header>;
+}
+function Row({label,value,note,change}:{label:string;value:string;note?:React.ReactNode;change?:string}){
+ return <div className="row"><span className="summary"><small>{label}</small><strong>{value}</strong>{note}</span>{change&&<a className="button secondary" href={'/account/login?change='+change} aria-label={'Change '+label.toLowerCase()}>Change</a>}</div>;
+}
+function Profile(){
+ const [state,setState]=useState<'loading'|'signed-out'|'error'|'ready'>('loading'),[account,setAccount]=useState<Account>();
+ async function load(){try{const r=await api('/account/session');if(r.status===401){setState('signed-out');return;}if(!r.ok)throw Error();setAccount((await r.json()).account);setState('ready');}catch{setState('error');}}
+ useEffect(()=>{void load();},[]);
+ const pending=state==='ready'?account?.pending_email:'';
+ // The new address may be confirmed in another tab or on another device.
+ useEffect(()=>{if(!pending)return;const t=setInterval(()=>void load(),5000);return()=>clearInterval(t);},[pending]);
+ const name=account?[account.first_name,account.last_name].filter(Boolean).join(' '):'';
+ return <><Brand><a className="button secondary" href="/account">Back</a></Brand>
+ <section className="heading"><h1>My profile</h1></section>
+ {state==='loading'&&<p role="status">Loading…</p>}
+ {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Your sign-in expired.</p><a className="button" href="/account/login?to=profile">Sign in →</a></article>}
+ {state==='error'&&<article className="login"><p>Profile unavailable.</p><button onClick={load}>Try again</button></article>}
+ {state==='ready'&&account&&<article className="integration">
+  <Row label="Username" value={account.username}/>
+  <Row label="Name" value={name||'Not set'} change="name"/>
+  {account.email&&<Row label="Email address" value={account.email} change="email" note={pending
+   ?<small className="pending" role="status">Waiting for {pending}. Open the link in the mail we sent there; until then your current address stays.</small>
+   :<small className={account.email_verified?'status saved':'status'}>{account.email_verified?'Confirmed':'Not confirmed'}</small>}/>}
+  <Row label="Password" value="••••••••" change="password"/>
+ </article>}</>;
+}
 function App(){
  const [state,setState]=useState('loading'),[items,setItems]=useState<Integration[]>([]),[message,setMessage]=useState('');
  function expired(){setItems([]);setState('signed-out');}
  async function load(){setState('loading');try{const r=await api('/account/session');if(r.status===401){expired();return;}if(!r.ok)throw Error();setItems((await r.json()).integrations);setState('ready');}catch{setState('error');}}
  useEffect(()=>{void load();},[]);
  async function logout(){try{const r=await api('/account/logout','POST');if(!r.ok)throw Error();expired();}catch{setMessage('Could not sign out.');}}
- return <><header className="brand"><div className="brand-name"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></div>{state==='ready'&&<div className="actions"><a className="button secondary" href="/account/login?password=1">Change password</a><button className="secondary" onClick={logout}>Sign out</button></div>}</header>
+ return <><Brand>{state==='ready'&&<><a className="button secondary" href="/account/profile">My profile</a><button className="secondary" onClick={logout}>Sign out</button></>}</Brand>
  <section className="heading"><h1>{state==='signed-out'?'Welcome to MCP Gateway':'My integrations'}</h1><p>{state==='signed-out'?'Sign in to connect your tools.':'Connect once. Use your tools in any compatible MCP client.'}</p></section>
  {state==='loading'&&<p role="status">Loading…</p>}
  {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Sign in with Google or your username and password. New here? Create an account on the next screen.</p><a className="button" href="/account/login">Sign in or create account →</a></article>}
  {state==='error'&&<article className="login"><p>Account unavailable.</p><button onClick={load}>Try again</button></article>}
  {state==='ready'&&(items.length?items.map(item=><Card key={item.id} item={item} expired={expired}/>):<p>No integrations available for this account.</p>)}
  {message&&<p role="status">{message}</p>}
- <footer><details><summary>Security & privacy</summary><p>Credentials are encrypted at rest but decrypted by the gateway when needed. Privileged infrastructure operators are still trusted. Signing out closes the gateway session, not the identity provider session.</p></details><p>Development preview · Do not enter real credentials in an unreviewed deployment.</p></footer></>;
+ <footer><details><summary>Security & privacy</summary><p>Credentials are encrypted at rest but decrypted by the gateway when needed. Privileged infrastructure operators are still trusted. After signing out, the next sign-in asks for your password. Connected MCP clients stay connected.</p></details><p>Development preview · Do not enter real credentials in an unreviewed deployment.</p></footer></>;
 }
 type Connect={integration:{id:string;name:string};signed_in:boolean;saved:boolean};
 function Steps({step}:{step:1|2}){
@@ -85,7 +114,7 @@ function Wizard(){
   catch{setMessage('Could not save. Enter your key to try again.');}finally{setBusy(false);}}
  const name=info?.integration.name||'your integration';
  const help=info?details[info.integration.id]?.help:undefined;
- return <><header className="brand"><div className="brand-name"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></div></header>
+ return <><Brand/>
  <section className="heading"><h1>Connect ChatGPT{info?' to '+name:''}</h1><p>Two quick steps. ChatGPT only gets access once both are done.</p></section>
  {state==='loading'&&<p role="status">Loading…</p>}
  {state==='error'&&<article className="login"><p>Something went wrong.</p><button onClick={load}>Try again</button></article>}
@@ -105,4 +134,4 @@ function Wizard(){
   <p className="hint">Without a key the connection cannot work, so cancelling tells ChatGPT not to create it.</p></article>}
  {message&&<p role="status" className="hint">{message}</p>}</>;
 }
-createRoot(document.getElementById('root')!).render(window.location.pathname==='/account/connect'?<Wizard/>:<App/>);
+createRoot(document.getElementById('root')!).render(window.location.pathname==='/account/connect'?<Wizard/>:window.location.pathname==='/account/profile'?<Profile/>:<App/>);

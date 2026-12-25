@@ -117,7 +117,14 @@ try{
     // Keycloak asks for the password only after the address is confirmed.
     assert.equal(await page.locator('input[type="password"]').count(),0);
     await page.locator('#kc-register-form [type="submit"]').click();
-    await page.goto(linkIn(await mail(email,'Confirm your email address')));
+    const link=linkIn(await mail(email,'Confirm your email address'));
+    // The waiting page polls without sending another mail, and continues once the link is opened in another tab.
+    await page.locator('#verify-email-waiting').waitFor({timeout:15000});
+    await page.waitForEvent('load',{timeout:15000});
+    await page.locator('#verify-email-waiting').waitFor({timeout:15000});
+    assert.equal(mails.filter(m=>m.aan[0]===email).length,1);
+    const tab=await ctx.newPage();
+    await tab.goto(link);await tab.close();
     const password=await generated(page);
     await page.locator('#kc-passwd-update-form [type="submit"]').click();
     await waitForPortal('New account registration');
@@ -403,13 +410,13 @@ try{
     assert.equal(confirmations(),n);
   };
   try{
-    const waitForPortal=observeAccountFlow(b.page);
     await b.page.goto(origin+'/account');
+    await b.page.getByRole('link',{name:'My profile'}).click();
     await b.page.getByRole('link',{name:'Change password'}).click();
     await b.page.locator('#kc-passwd-update-form').waitFor({timeout:15000});
     await generated(b.page);
     await b.page.locator('#kc-passwd-update-form [type="submit"]').first().click();
-    await waitForPortal('Password change');
+    await b.page.waitForURL(origin+'/account/profile',{timeout:15000});
     await confirmed(2);
     phase='reset password';
     const ctx=await browser.newContext({ignoreHTTPSErrors:true});
@@ -421,7 +428,7 @@ try{
     await page.locator('#kc-reset-password-form [type="submit"]').click();
     await page.goto(linkIn(await mail(b.email,'Reset your password')));
     await page.locator('#kc-passwd-update-form').waitFor({timeout:15000});
-    const password=await generated(page);
+    const password=b.password=await generated(page);
     await page.locator('#kc-passwd-update-form [type="submit"]').first().click();
     await waitForReset('Password reset');
     await confirmed(3);
@@ -453,6 +460,54 @@ try{
   } catch (error) {
     throw new Error('Password flow failed at '+phase+'; '+String(error.message).split('\n')[0]);
   }
+  // Profile: the name changes at once, the address only after the new one is confirmed.
+  phase='profile';
+  try{
+    const page=b.page;
+    const field=name=>page.locator('.row',{hasText:name});
+    const heading=page.getByRole('heading',{name:'My profile'});
+    await page.goto(origin+'/account/login?to=profile');
+    await heading.or(page.locator('#kc-login')).first().waitFor({timeout:15000});
+    // The password reset ended this session.
+    if(await page.locator('#kc-login').isVisible()){
+      await page.locator('input[name="username"]').fill(b.username);
+      await page.locator('input[name="password"]').fill(b.password);
+      await page.locator('#kc-login').click();
+    }
+    await heading.waitFor({timeout:15000});
+    await field('Username').getByText(b.username).waitFor();
+    await field('Email address').getByText('Confirmed',{exact:true}).waitFor();
+    phase='profile name';
+    await page.getByRole('link',{name:'Change name'}).click();
+    await page.locator('input[name="firstName"]').waitFor({timeout:15000});
+    assert.equal(await page.locator('input[name="email"]:not([readonly]):not([disabled])').count(),0);
+    await page.locator('input[name="firstName"]').fill('Ci');
+    await page.locator('input[name="lastName"]').fill('Tester');
+    await page.locator('form [type="submit"]').first().click();
+    await field('Name').getByText('Ci Tester').waitFor({timeout:15000});
+    phase='profile address';
+    const fresh=newEmail();
+    await page.getByRole('link',{name:'Change email address'}).click();
+    await page.locator('input[name="email"]').fill(fresh);
+    await page.locator('#kc-update-email-form [type="submit"]').first().click();
+    const link=linkIn(await mail(fresh,'Confirm your new email address'));
+    phase='profile address waits for confirmation';
+    await page.locator('#back-to-profile').click();
+    await field('Email address').getByText(b.email,{exact:true}).waitFor({timeout:15000});
+    await field('Email address').getByText('Waiting for '+fresh).waitFor();
+    phase='profile address confirmed on another device';
+    const phone=await browser.newContext({ignoreHTTPSErrors:true});
+    const p=await phone.newPage();
+    await p.goto(link);
+    const proceed=p.getByRole('link',{name:/proceed|click here/i});
+    if(await proceed.isVisible())await proceed.click();
+    await field('Email address').getByText(fresh,{exact:true}).waitFor({timeout:15000});
+    await field('Email address').getByText('Confirmed',{exact:true}).waitFor();
+    await phone.close();
+  } catch (error) {
+    throw new Error('Profile failed at '+phase+'; '+String(error.message).split('\n')[0]);
+  }
+  console.log('Profile: name, and email address only after confirmation passed.');
   console.log('Account mail: confirmation, first password, password change and password reset passed.');
   }
   await next.close();await b.ctx.close();

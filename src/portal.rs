@@ -15,7 +15,11 @@ const SIGNED_OUT_TTL: u64 = 43200;
 const CONNECT: &str = "__Host-mcp_connect";
 const CONNECT_TTL: u64 = 900;
 const CAPACITY: usize = 4096;
-struct Entry { secret: Zeroizing<String>, until: Instant }
+struct Entry { secret: Zeroizing<String>, profile: bool, until: Instant }
+/// What the profile page shows. Keycloak owns these values and reads them on every introspection.
+#[derive(Clone,Debug,Default,Deserialize,serde::Serialize)]
+#[serde(default)]
+pub struct Account { username: String, first_name: String, last_name: String, email: String, email_verified: bool, pending_email: String }
 /// The refresh token is only used to end the Keycloak session on sign-out.
 struct Session { access: Zeroizing<String>, refresh: Option<Zeroizing<String>>, until: Instant }
 /// A ChatGPT authorization request parked while the wizard runs.
@@ -119,7 +123,7 @@ pub async fn asset(State(app):State<Arc<App>>,Path(a):Path<String>)->Response{
     harden(([(header::CONTENT_TYPE,mime)],data.clone()).into_response())
 }
 #[derive(Deserialize)]
-pub struct LoginQuery{create:Option<String>,password:Option<String>}
+pub struct LoginQuery{create:Option<String>,change:Option<String>,to:Option<String>}
 pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQuery>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
     let state=random();let verifier=Zeroizing::new(random());
@@ -132,24 +136,29 @@ pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQu
         .append_pair("redirect_uri",p.redirect.as_str()).append_pair("scope",&p.scope)
         .append_pair("resource",app.cfg.portal_resource.as_str()).append_pair("state",&state)
         .append_pair("code_challenge",&challenge(verifier.as_str())).append_pair("code_challenge_method","S256");
-    // Keycloak asks for the current sign-in again before it changes a password.
-    if q.password.as_deref()==Some("1"){url.query_pairs_mut().append_pair("kc_action","UPDATE_PASSWORD");}
+    // Keycloak shows the form, asks to sign in again when that was too long ago, and confirms a new address by mail.
+    let action=match q.change.as_deref(){None=>None,Some("name")=>Some("UPDATE_PROFILE"),Some("email")=>Some("UPDATE_EMAIL"),
+        Some("password")=>Some("UPDATE_PASSWORD"),_=>return error(StatusCode::BAD_REQUEST)};
+    if let Some(action)=action{url.query_pairs_mut().append_pair("kc_action",action);}
+    let profile=action.is_some()||q.to.as_deref()==Some("profile");
     if h.get_all(header::COOKIE).iter().any(|v|v.to_str().is_ok_and(|v|v.contains(SIGNED_OUT)))&&q.create.is_none(){
         url.query_pairs_mut().append_pair("prompt","login");
     }
     {let mut s=p.store.lock().await;s.prune();
         if let Some(old)=cookie(&h,LOGIN){s.pending.remove(&old);}
         if s.pending.len()>=CAPACITY{return error(StatusCode::SERVICE_UNAVAILABLE);}
-        s.pending.insert(state.clone(),Entry{secret:verifier,until:Instant::now()+Duration::from_secs(300)});
+        s.pending.insert(state.clone(),Entry{secret:verifier,profile,until:Instant::now()+Duration::from_secs(300)});
     }
     let mut r=Redirect::to(url.as_str()).into_response();r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,&state,300));harden(r)
 }
 #[derive(Deserialize)]
-pub struct Callback {state:Option<String>,code:Option<String>}
+pub struct Callback {state:Option<String>,code:Option<String>,error:Option<String>}
 #[derive(Deserialize)]
 struct TokenResponse{access_token:String,token_type:String,refresh_token:Option<String>}
 pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Callback>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
+    // For example when the sign-in was finished in another tab. Nothing is signed in here: show the current state.
+    if q.error.is_some(){return harden(Redirect::to("/oauth/continue").into_response());}
     let (Some(state),Some(code))=(q.state,q.code)else{return error(StatusCode::BAD_REQUEST);};
     if cookie(&h,LOGIN).as_deref()!=Some(state.as_str())||code.is_empty()||code.len()>8192{return error(StatusCode::BAD_REQUEST);}
     let pending={let mut s=p.store.lock().await;s.prune();s.pending.remove(&state)};
@@ -180,7 +189,7 @@ pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Call
         s.sessions.insert(id.clone(),Session{access:token,refresh,until:Instant::now()+Duration::from_secs(ttl)});
     }
     let connecting=match cookie(&h,CONNECT){Some(c)=>p.store.lock().await.connects.contains_key(&c),None=>false};
-    let mut r=Redirect::to(if connecting{"/oauth/continue"}else{"/account"}).into_response();
+    let mut r=Redirect::to(if pending.profile{"/account/profile"}else if connecting{"/oauth/continue"}else{"/account"}).into_response();
     r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,"",0));r.headers_mut().append(header::SET_COOKIE,set_cookie(SESSION,&id,ttl));
     r.headers_mut().append(header::SET_COOKIE,set_cookie(SIGNED_OUT,"",0));harden(r)
 }
@@ -192,7 +201,7 @@ pub async fn session(State(app):State<Arc<App>>,h:HeaderMap)->Response{
     let Some(t)=now()else{return error(StatusCode::SERVICE_UNAVAILABLE);};
     let ids=permitted(&app,&c,t);if ids.is_empty(){return error(StatusCode::UNAUTHORIZED);}
     let items:Vec<_>=ids.iter().filter_map(|id|app.cfg.integrations.get(id).map(|i|json!({"id":id,"name":i.name,"url":i.resource.as_str(),"scope":i.scope}))).collect();
-    harden(Json(json!({"integrations":items})).into_response())
+    harden(Json(json!({"integrations":items,"account":c.gateway_account.unwrap_or_default()})).into_response())
 }
 pub async fn logout(State(app):State<Arc<App>>,h:HeaderMap)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};

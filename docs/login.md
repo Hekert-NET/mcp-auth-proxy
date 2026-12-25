@@ -8,10 +8,13 @@ The mcp-gateway login theme inherits Keycloak's registration flow and adds brows
 ## Sign-out
 "Sign out" ends the portal session and the Keycloak session, and the next sign-in always asks for the password. Connections of MCP clients (offline access) stay; remove those in the client.
 
+## Profile
+`/account/profile` shows the username, name, email address and password. "Change" opens the matching Keycloak form (`kc_action`), so the gateway never changes an account itself. A new address replaces the old one only after the link in the mail to the new address is opened; until then the profile shows both and checks every 5 seconds. The values come from token introspection (`gateway_account`, mappers from `identity-init`) and are not in the tokens. The username cannot be changed.
+
 ## Account mail
 Mail is on as soon as `MAIL_API_KEY` is set, together with `MAIL_API_URL` and `MAIL_FROM` (a plain address on a domain that the key may send from). `identity-init` then configures the existing realm on every start:
 
-- an email address is required on sign-up and has to be confirmed (link valid for 24 hours); only then the user gets a password;
+- an email address is required on sign-up and has to be confirmed (link valid for 24 hours); only then the user gets a password. The waiting page checks every 5 seconds and continues by itself. When the link is opened on another device, a new account is finished there and an existing user signs in again on the first device;
 - "Forgot password" is available (link valid for 1 hour).
 
 Existing users are asked for an address, or to confirm the one they have, at their next sign-in. Without a key all of this is off and accounts need a username only.
@@ -19,6 +22,7 @@ Existing users are asked for an address, or to confirm the one they have, at the
 | Mail | When |
 |---|---|
 | Confirm your email address | after sign-up |
+| Confirm your new email address | after changing it on the profile page; sent to the new address |
 | Reset your password | "Forgot password" on the sign-in page |
 | Your sign-in details are saved | after choosing the first password, and after every change or reset; only to a confirmed address |
 | A sign-in method was removed | after removing one |

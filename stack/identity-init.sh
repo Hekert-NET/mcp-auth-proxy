@@ -25,6 +25,31 @@ for client in gateway-account clockify-mcp; do
 done
 echo "Keycloak subject mapping verified for both managed clients."
 
+# Current account details for the profile page. Only in introspection: tokens stay free of personal data.
+id=$(admin "$base/admin/realms/mcp/clients?clientId=gateway-account" | jq -er '.[0].id')
+path="$base/admin/realms/mcp/clients/$id/protocol-mappers/models"
+current=$(admin "$path")
+while read -r claim type attribute json; do
+  details=$(jq -nc --arg claim "$claim" --arg type "$type" --arg attribute "$attribute" --arg json "$json" --argjson current "$current" '
+    ("account-"+$claim) as $name | ($current|map(select(.name==$name).id)|first) as $id |
+    {name:$name,protocol:"openid-connect",protocolMapper:$type,config:{"user.attribute":$attribute,"claim.name":("gateway_account."+$claim),
+     "jsonType.label":$json,"access.token.claim":"false","id.token.claim":"false","userinfo.token.claim":"false","introspection.token.claim":"true"}} +
+    (if $id then {id:$id} else {} end)')
+  existing=$(jq -r '.id // empty' <<< "$details")
+  if [[ -z "$existing" ]]; then admin -X POST --data "$details" "$path" >/dev/null
+  else admin -X PUT --data "$details" "$path/$existing" >/dev/null; fi
+done <<'CLAIMS'
+username oidc-usermodel-attribute-mapper username String
+first_name oidc-usermodel-attribute-mapper firstName String
+last_name oidc-usermodel-attribute-mapper lastName String
+email oidc-usermodel-attribute-mapper email String
+email_verified oidc-usermodel-property-mapper emailVerified boolean
+pending_email oidc-usermodel-attribute-mapper kc.email.pending String
+CLAIMS
+admin "$path" | jq -e '[.[]|select(.name|startswith("account-"))] | length==6 and
+  all(.[]; .config["access.token.claim"]=="false" and .config["introspection.token.claim"]=="true")' >/dev/null
+echo "Keycloak account details verified for the profile page."
+
 # Mail for confirming accounts and passwords. Keycloak imports realm files only once, so set it here.
 # Users sign in with their username; the address is for confirmation and recovery only.
 mail="${MAIL_ENABLED:-false}"
@@ -41,6 +66,10 @@ admin -X PUT --data "$mail_realm" "$base/admin/realms/mcp" >/dev/null
 admin "$base/admin/realms/mcp" | jq -e --argjson on "$mail" '
   .emailTheme=="mcp-gateway" and .verifyEmail==$on and .resetPasswordAllowed==$on and
   ((.eventsListeners|index("email"))!=null)==$on and ((.smtpServer.host=="mailer")==$on)' >/dev/null
+# A new address only replaces the old one after confirmation, so changing it needs mail.
+action_url="$base/admin/realms/mcp/authentication/required-actions/UPDATE_EMAIL"
+admin "$action_url" | jq -c --argjson on "$mail" '.enabled=$on | .defaultAction=false' | admin -X PUT --data @- "$action_url" >/dev/null
+admin "$action_url" | jq -e --argjson on "$mail" '.enabled==$on' >/dev/null
 echo "Keycloak account mail verified (enabled: $mail)."
 
 # Reconcile the intended registration profile for existing realms: a username, plus an address only when
