@@ -363,9 +363,11 @@ try{
     if (w.paths.slice(before).includes('/account/connect')) throw new Error();
     if (second.searchParams.get('state')!==again.state||!second.searchParams.get('code')) throw new Error();
     phase='connection survives sign-out';
-    await w.page.goto(origin+'/account');
-    await w.page.getByRole('button',{name:'Sign out'}).click();
-    await w.page.getByRole('link',{name:/Sign in or create account/}).waitFor({timeout:15000});
+    // The captured callback may still be loading in the first page.
+    const own=await w.ctx.newPage();
+    await own.goto(origin+'/account');
+    await own.getByRole('button',{name:'Sign out'}).click();
+    await own.getByRole('link',{name:/Sign in or create account/}).waitFor({timeout:15000});
     const tokens=await exchanged.json();
     const kept=await w.page.request.post(meta.token_endpoint,{form:{grant_type:'refresh_token',client_id:w.client_id,refresh_token:tokens.refresh_token,resource:origin+'/clockify'}});
     if (kept.status()!==200) throw new Error('HTTP '+kept.status());
