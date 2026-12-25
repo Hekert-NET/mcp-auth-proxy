@@ -52,7 +52,7 @@ function App(){
  async function load(){setState('loading');try{const r=await api('/account/session');if(r.status===401){expired();return;}if(!r.ok)throw Error();setItems((await r.json()).integrations);setState('ready');}catch{setState('error');}}
  useEffect(()=>{void load();},[]);
  async function logout(){try{const r=await api('/account/logout','POST');if(!r.ok)throw Error();expired();}catch{setMessage('Could not sign out.');}}
- return <><header className="brand"><div className="brand-name"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></div>{state==='ready'&&<button className="secondary" onClick={logout}>Sign out</button>}</header>
+ return <><header className="brand"><div className="brand-name"><span className="brand-mark" aria-hidden="true">M</span><strong>MCP Gateway</strong></div>{state==='ready'&&<div className="actions"><a className="button secondary" href="/account/login?password=1">Change password</a><button className="secondary" onClick={logout}>Sign out</button></div>}</header>
  <section className="heading"><h1>{state==='signed-out'?'Welcome to MCP Gateway':'My integrations'}</h1><p>{state==='signed-out'?'Sign in to connect your tools.':'Connect once. Use your tools in any compatible MCP client.'}</p></section>
  {state==='loading'&&<p role="status">Loading…</p>}
  {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Sign in with Google or your username and password. New here? Create an account on the next screen.</p><a className="button" href="/account/login">Sign in or create account →</a></article>}

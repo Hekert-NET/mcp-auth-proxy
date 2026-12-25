@@ -111,7 +111,7 @@ pub async fn asset(State(app):State<Arc<App>>,Path(a):Path<String>)->Response{
     harden(([(header::CONTENT_TYPE,mime)],data.clone()).into_response())
 }
 #[derive(Deserialize)]
-pub struct LoginQuery{create:Option<String>}
+pub struct LoginQuery{create:Option<String>,password:Option<String>}
 pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQuery>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
     let state=random();let verifier=Zeroizing::new(random());
@@ -124,6 +124,8 @@ pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQu
         .append_pair("redirect_uri",p.redirect.as_str()).append_pair("scope",&p.scope)
         .append_pair("resource",app.cfg.portal_resource.as_str()).append_pair("state",&state)
         .append_pair("code_challenge",&challenge(verifier.as_str())).append_pair("code_challenge_method","S256");
+    // Keycloak asks for the current sign-in again before it changes a password.
+    if q.password.as_deref()==Some("1"){url.query_pairs_mut().append_pair("kc_action","UPDATE_PASSWORD");}
     {let mut s=p.store.lock().await;s.prune();
         if let Some(old)=cookie(&h,LOGIN){s.pending.remove(&old);}
         if s.pending.len()>=CAPACITY{return error(StatusCode::SERVICE_UNAVAILABLE);}

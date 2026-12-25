@@ -17,6 +17,42 @@ const server=https.createServer({key:fs.readFileSync(process.env.E2E_TLS_KEY),ce
   req.pipe(upstream);
 });
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(18443,resolve);});
+// Fake mail API: same contract as the real one, keeps messages by recipient.
+const mails=[];
+const mailServer=http.createServer(async(req,res)=>{
+  let body='';for await (const part of req) body+=part;
+  if (req.method!=='POST'||req.url!=='/v1/berichten'||req.headers.authorization!=='Bearer '+process.env.MAIL_API_KEY) {res.writeHead(401).end();return;}
+  mails.push(JSON.parse(body));res.writeHead(202,{'Content-Type':'application/json'}).end('{}');
+});
+await new Promise((resolve,reject)=>{mailServer.once('error',reject);mailServer.listen(18090,'0.0.0.0',resolve);});
+/** Waits for a message with this subject. Never prints its content: links sign a user in. */
+async function mail(to,subject){
+  for(const end=Date.now()+20000;Date.now()<end;await new Promise(r=>setTimeout(r,200))){
+    const m=mails.find(m=>m.aan[0]===to&&m.onderwerp===subject);
+    if(!m)continue;
+    assert.equal(m.van,'MCP Gateway <noreply@mcp.example.test>');
+    assert.ok(m.sleutel&&m.tekst.includes('Replies are not read.')&&m.html.includes('<h1'));
+    // An unrendered template or a Keycloak default must not reach a user.
+    assert.ok(!/\$\{|<#|<@|keycloak/i.test(m.tekst+m.html.replaceAll(/href="[^"]*"/g,'')),subject);
+    if(process.env.MAIL_OUT)fs.writeFileSync(process.env.MAIL_OUT+'/'+subject.replace(/\W+/g,'-')+'.json',JSON.stringify(m));
+    return m;
+  }
+  throw new Error('No mail "'+subject+'"; received: '+mails.filter(m=>m.aan[0]===to).map(m=>m.onderwerp).join(', '));
+}
+const linkIn=m=>{
+  const link=m.tekst.match(/https:\/\/\S+/)?.[0];
+  assert.ok(link?.startsWith(origin+'/auth/realms/mcp/')&&m.html.replaceAll('&amp;','&').includes(link));
+  return link;
+};
+const saved='Your sign-in details are saved';
+const newEmail=()=>'ci-'+randomBytes(6).toString('hex')+'@example.test';
+/** The generated password, after confirming that it was saved. */
+async function generated(page){
+  const password=await page.getByLabel('Generated password').inputValue({timeout:15000});
+  assert.ok(password.length>=20);
+  await page.getByText('I have saved my password.',{exact:false}).click();
+  return password;
+}
 let browser;
 try{
   browser=await chromium.launch({headless:true,args:['--host-resolver-rules=MAP chatgpt.com 127.0.0.1']});
@@ -75,17 +111,21 @@ try{
     await page.goto(origin+'/account');
     await page.getByRole('link',{name:/Sign in or create account/}).click();
     await page.getByRole('link',{name:/register/i}).click();
+    const email=newEmail();
     await page.locator('input[name="username"]').fill(username);
-    // The real theme must generate the one-time password, no SMTP.
-    const password=await page.getByLabel('Generated password').inputValue({timeout:15000});
-    assert.ok(password.length>=20);
-    await page.getByText('I have saved my password.',{exact:false}).click();
+    await page.locator('input[name="email"]').fill(email);
+    // Keycloak asks for the password only after the address is confirmed.
+    assert.equal(await page.locator('input[type="password"]').count(),0);
     await page.locator('#kc-register-form [type="submit"]').click();
+    await page.goto(linkIn(await mail(email,'Confirm your email address')));
+    const password=await generated(page);
+    await page.locator('#kc-passwd-update-form [type="submit"]').click();
     await waitForPortal('New account registration');
     await page.getByRole('button',{name:/Clockify.*Set up/}).waitFor();
+    assert.ok((await mail(email,saved)).tekst.includes(username));
     assert.equal(new URL(page.url()).pathname,'/account');
     console.log('Registered real user and completed OAuth callback.');
-    return {ctx,page,username,password};
+    return {ctx,page,username,password,email};
   }
   async function api(page,method='GET',value){
     return page.evaluate(async({endpoint,method,value})=>{
@@ -289,10 +329,14 @@ try{
     await w.page.getByRole('link',{name:'No, create an account'}).click();
     await w.page.locator('#kc-register-form').waitFor({timeout:15000});
     await w.page.locator('input[name="username"]').fill('ci-'+randomBytes(8).toString('hex'));
-    const password=await w.page.getByLabel('Generated password').inputValue({timeout:15000});
-    assert.ok(password.length>=20);
-    await w.page.getByText('I have saved my password.',{exact:false}).click();
+    const email=newEmail();
+    await w.page.locator('input[name="email"]').fill(email);
     await w.page.locator('#kc-register-form [type="submit"]').click();
+    phase='email confirmation';
+    await w.page.goto(linkIn(await mail(email,'Confirm your email address')));
+    phase='choose password';
+    await generated(w.page);
+    await w.page.locator('#kc-passwd-update-form [type="submit"]').first().click();
     phase='api key step';
     await w.page.getByRole('heading',{name:'Add your Clockify API key'}).waitFor({timeout:30000});
     if (w.hits.length) throw new Error();
@@ -340,9 +384,59 @@ try{
   await c.ctx.close();
   console.log('Connect wizard: new account, required API key, consent, callback, skip when saved and cancel passed.');
   }
+  // Password: change it while signed in, then recover it by mail. Both send a confirmation.
+  {
+  let phase='change password';
+  const confirmations=()=>mails.filter(m=>m.aan[0]===b.email&&m.onderwerp===saved).length;
+  // One for the first password, one more for every change.
+  const confirmed=async n=>{
+    for(const end=Date.now()+10000;confirmations()<n&&Date.now()<end;)await b.page.waitForTimeout(200);
+    assert.equal(confirmations(),n);
+  };
+  try{
+    const waitForPortal=observeAccountFlow(b.page);
+    await b.page.goto(origin+'/account');
+    await b.page.getByRole('link',{name:'Change password'}).click();
+    await b.page.locator('#kc-passwd-update-form').waitFor({timeout:15000});
+    await generated(b.page);
+    await b.page.locator('#kc-passwd-update-form [type="submit"]').first().click();
+    await waitForPortal('Password change');
+    await confirmed(2);
+    phase='reset password';
+    const ctx=await browser.newContext({ignoreHTTPSErrors:true});
+    const page=await ctx.newPage();
+    const waitForReset=observeAccountFlow(page);
+    await page.goto(origin+'/account/login');
+    await page.getByRole('link',{name:/forgot/i}).click();
+    await page.locator('input[name="username"]').fill(b.username);
+    await page.locator('#kc-reset-password-form [type="submit"]').click();
+    await page.goto(linkIn(await mail(b.email,'Reset your password')));
+    await page.locator('#kc-passwd-update-form').waitFor({timeout:15000});
+    const password=await generated(page);
+    await page.locator('#kc-passwd-update-form [type="submit"]').first().click();
+    await waitForReset('Password reset');
+    await confirmed(3);
+    await ctx.close();
+    phase='sign in with the new password';
+    const again=await browser.newContext({ignoreHTTPSErrors:true});
+    const p=await again.newPage();
+    const waitForSignIn=observeAccountFlow(p);
+    await p.goto(origin+'/account/login');
+    await p.locator('input[name="username"]').fill(b.username);
+    await p.locator('input[name="password"]').fill(password);
+    await p.locator('#kc-login').click();
+    await waitForSignIn('Sign-in with the new password');
+    await again.close();
+  } catch (error) {
+    throw new Error('Password flow failed at '+phase+'; '+String(error.message).split('\n')[0]);
+  }
+  console.log('Account mail: confirmation, first password, password change and password reset passed.');
+  }
   await next.close();await b.ctx.close();
   console.log('Real registration, login, credential persistence, delete and user isolation passed.');
 }finally{
   await browser?.close();
+  mailServer.closeAllConnections();
+  await new Promise(resolve=>mailServer.close(resolve));
   await new Promise(resolve=>server.close(resolve));
 }

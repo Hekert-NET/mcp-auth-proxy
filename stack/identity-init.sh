@@ -25,24 +25,44 @@ for client in gateway-account clockify-mcp; do
 done
 echo "Keycloak subject mapping verified for both managed clients."
 
-# Reconcile the intended username-only registration profile for existing realms.
-# Keycloak imports realm files only once. Preserve all unrelated attributes/validators.
+# Mail for confirming accounts and passwords. Keycloak imports realm files only once, so set it here.
+# Users sign in with their username; the address is for confirmation and recovery only.
+mail="${MAIL_ENABLED:-false}"
+if [[ "$mail" == true && ! "${MAIL_FROM:-}" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]]; then
+  echo "Missing or invalid MAIL_FROM: required with MAIL_API_KEY"; exit 1
+fi
+mail_realm=$(admin "$base/admin/realms/mcp" | jq -c --argjson on "$mail" --arg from "${MAIL_FROM:-}" '
+  {realm, emailTheme:"mcp-gateway", verifyEmail:$on, resetPasswordAllowed:$on,
+   smtpServer:(if $on then {host:"mailer",port:"2525",from:$from,fromDisplayName:"MCP Gateway",auth:"false",ssl:"false",starttls:"false"} else {} end),
+   # Default is five minutes, often too short for mail.
+   attributes:((.attributes // {}) + {"actionTokenGeneratedByUserLifespan.verify-email":"86400","actionTokenGeneratedByUserLifespan.reset-credentials":"3600"}),
+   eventsListeners:(((.eventsListeners // []) - ["email"]) + (if $on then ["email"] else [] end))}')
+admin -X PUT --data "$mail_realm" "$base/admin/realms/mcp" >/dev/null
+admin "$base/admin/realms/mcp" | jq -e --argjson on "$mail" '
+  .emailTheme=="mcp-gateway" and .verifyEmail==$on and .resetPasswordAllowed==$on and
+  ((.eventsListeners|index("email"))!=null)==$on and ((.smtpServer.host=="mailer")==$on)' >/dev/null
+echo "Keycloak account mail verified (enabled: $mail)."
+
+# Reconcile the intended registration profile for existing realms: a username, plus an address only when
+# mail is on. Preserve all unrelated attributes/validators.
 profile_url="$base/admin/realms/mcp/users/profile"
 profile=$(admin "$profile_url")
-without_required='
+requirements='
   .attributes |= map(
-    if .name == "email" or .name == "firstName" or .name == "lastName"
+    if .name == "email" and $mail then .required = {"roles":["user"]}
+    elif .name == "email" or .name == "firstName" or .name == "lastName"
     then del(.required)
     else .
     end
   )'
-updated=$(jq -ce "$without_required" <<< "$profile")
+updated=$(jq -ce --argjson mail "$mail" "$requirements" <<< "$profile")
 if [[ "$(jq -Sc . <<< "$profile")" != "$(jq -Sc . <<< "$updated")" ]]; then
   admin -X PUT --data "$updated" "$profile_url" >/dev/null
 fi
-admin "$profile_url" | jq -e '(.attributes | any(.name == "username")) and
-  ([.attributes[] | select(.name == "email" or .name == "firstName" or .name == "lastName") | has("required")] | all(. == false))' >/dev/null
-echo "Keycloak username-only registration profile verified."
+admin "$profile_url" | jq -e --argjson mail "$mail" '(.attributes | any(.name == "username")) and
+  ([.attributes[] | select(.name == "firstName" or .name == "lastName") | has("required")] | all(. == false)) and
+  ([.attributes[] | select(.name == "email") | has("required")] == [$mail])' >/dev/null
+echo "Keycloak registration profile verified."
 
 # Add only a named public OAuth profile. The public registration endpoint
 # returns metadata for this profile but cannot create or edit Keycloak clients.
