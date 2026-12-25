@@ -32,7 +32,7 @@
 </html>
 </#macro>
 <#macro p><p style="margin:0 0 16px;"><#nested></p></#macro>
-<#macro hello><@p>Hi<#if (user.username)?has_content> <strong>${user.username}</strong></#if>,</@p></#macro>
+<#macro hello><@p>Hi<#if (user.firstName)?has_content> ${user.firstName}</#if>,</@p></#macro>
 <#macro button href>
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;"><tr>
 <td style="background:#2563eb;border-radius:8px;"><a href="${href}" style="display:inline-block;padding:13px 22px;font-size:16px;font-weight:600;color:#ffffff;text-decoration:none;"><#nested></a></td>
