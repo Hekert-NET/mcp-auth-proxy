@@ -9,6 +9,7 @@ on:
       - "tests/clockify-*"
       - "tests/stack-smoke.sh"
       - "compose.yaml"
+      - "compose.override.yaml"
       - "Dockerfile"
       - ".github/workflows/clockify-discovery.yml"
 permissions:
