@@ -1,0 +1,4 @@
+# Only for tests/portal-e2e.mjs: the mail API is a fake on the test host. Nothing is ever delivered.
+services:
+  mailer:
+    extra_hosts: ["mail-test:host-gateway"]

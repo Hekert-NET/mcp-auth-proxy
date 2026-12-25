@@ -5,6 +5,7 @@ mod portal;
 mod sessions;
 mod client_registration;
 mod clockify;
+mod mailer;
 
 use axum::{
     body::{to_bytes, Body},
@@ -593,6 +594,7 @@ async fn native(app: &App, id: &str, i: &Integration, endpoints: &clockify::Endp
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    if env::args().nth(1).as_deref() == Some("mailer") { return mailer::run().await; }
     let cfg = Config::load()?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
