@@ -77,7 +77,7 @@ try{
     });
     return async function waitForPortal(label) {
       try {
-        await page.getByRole('heading', {name:'My integrations'}).waitFor({timeout:30000});
+        await page.getByRole('heading', {name:'My apps'}).waitFor({timeout:30000});
         if (new URL(page.url()).pathname !== '/account') throw new Error();
       } catch {
         const registration = await page.locator('#kc-register-form').isVisible().catch(() => false);
@@ -145,7 +145,7 @@ try{
   await a.page.getByRole('button',{name:/Clockify.*Set up/}).click();
   await a.page.getByLabel('API key',{exact:true}).fill('fictional-ci-key-a');
   await a.page.getByRole('button',{name:'Save & continue'}).click();
-  await a.page.getByText('Credential saved. Connectivity has not been tested.',{exact:true}).waitFor();
+  await a.page.getByText('Your key is saved. We have not checked yet whether it works.',{exact:true}).waitFor();
   assert.deepEqual(await api(a.page),{status:200,body:{connected:true}});
   const b=await register();
   assert.deepEqual(await api(b.page),{status:200,body:{connected:false}});
@@ -162,7 +162,7 @@ try{
   await page.locator('input[name="password"]').fill(a.password);
   await page.locator('#kc-login').click();
   await waitForExistingAccount('Existing account sign-in');
-  await page.getByRole('button',{name:/Clockify.*Credential saved/}).waitFor({timeout:30000});
+  await page.getByRole('button',{name:/Clockify.*Key saved/}).waitFor({timeout:30000});
   assert.deepEqual(await api(page),{status:200,body:{connected:true}});
   assert.equal((await api(page,'DELETE')).status,204);
   assert.deepEqual(await api(page),{status:200,body:{connected:false}});
