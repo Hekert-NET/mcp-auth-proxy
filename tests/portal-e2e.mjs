@@ -362,6 +362,13 @@ try{
     const second=await w.hit(seen,30000);
     if (w.paths.slice(before).includes('/account/connect')) throw new Error();
     if (second.searchParams.get('state')!==again.state||!second.searchParams.get('code')) throw new Error();
+    phase='connection survives sign-out';
+    await w.page.goto(origin+'/account');
+    await w.page.getByRole('button',{name:'Sign out'}).click();
+    await w.page.getByRole('link',{name:/Sign in or create account/}).waitFor({timeout:15000});
+    const tokens=await exchanged.json();
+    const kept=await w.page.request.post(meta.token_endpoint,{form:{grant_type:'refresh_token',client_id:w.client_id,refresh_token:tokens.refresh_token,resource:origin+'/clockify'}});
+    if (kept.status()!==200) throw new Error('HTTP '+kept.status());
   } catch (error) {
     // Only the named phase and path; never query strings, tokens or keys.
     throw new Error('Connect wizard failed at '+phase+'; path='+new URL(w.page.url()).pathname+(error.message?'; '+error.message:''));
@@ -426,6 +433,18 @@ try{
     await p.locator('input[name="password"]').fill(password);
     await p.locator('#kc-login').click();
     await waitForSignIn('Sign-in with the new password');
+    // Both without a portal session and with one, signing in again needs the password.
+    for(const lost of [false,true]){
+      phase='sign out, portal session lost='+lost;
+      if(lost)await again.clearCookies({name:'__Host-mcp_session'});
+      await p.getByRole('button',{name:'Sign out'}).click();
+      await p.getByRole('link',{name:/Sign in or create account/}).click();
+      await p.locator('input[name="password"]').waitFor({timeout:15000});
+      if(await p.locator('input[name="username"]').isVisible())await p.locator('input[name="username"]').fill(b.username);
+      await p.locator('input[name="password"]').fill(password);
+      await p.locator('#kc-login').click();
+      await waitForSignIn('Sign-in after sign-out');
+    }
     await again.close();
   } catch (error) {
     throw new Error('Password flow failed at '+phase+'; '+String(error.message).split('\n')[0]);

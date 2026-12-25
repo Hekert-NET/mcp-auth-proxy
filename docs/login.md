@@ -5,6 +5,9 @@ Keycloak is the only identity broker for both portal and MCP authorization. The 
 ## Local registration
 The mcp-gateway login theme inherits Keycloak's registration flow and adds browser-side password generation and one-time display with explicit save confirmation, on sign-up and when choosing a new password. The generated password is submitted only to Keycloak over HTTPS; the gateway does not receive it and Keycloak hashes it according to realm policy. The script is UX only: Keycloak enforces the password policy (minimum 20 characters plus upper/lower/digit/special), brute-force protection and secure sessions. A malicious client can submit a different password meeting the policy.
 
+## Sign-out
+"Sign out" ends the portal session and the Keycloak session, and the next sign-in always asks for the password. Connections of MCP clients (offline access) stay; remove those in the client.
+
 ## Account mail
 Mail is on as soon as `MAIL_API_KEY` is set, together with `MAIL_API_URL` and `MAIL_FROM` (a plain address on a domain that the key may send from). `identity-init` then configures the existing realm on every start:
 
