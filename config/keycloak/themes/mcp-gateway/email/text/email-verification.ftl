@@ -1,5 +1,5 @@
 <#ftl output_format="plainText">
-<#if (user.username)?has_content>Hi ${user.username},<#else>Hi,</#if>
+<#if (user.firstName)?has_content>Hi ${user.firstName},<#else>Hi,</#if>
 
 Welcome! Confirm this email address to finish setting up your account.
 

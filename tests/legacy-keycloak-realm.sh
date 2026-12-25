@@ -24,5 +24,12 @@ admin "$scope_url" | jq -c '.name="fixture-legacy-basic"' |
   admin -X PUT --data @- "$scope_url" >/dev/null
 admin "$realm/client-scopes" | jq -e 'all(.[]; .name!="basic")' >/dev/null
 echo 'Disposable legacy realm prepared without a scope named basic.'
+# An account from when users still chose a username.
+admin -X PUT --data '{"registrationEmailAsUsername":false}' "$realm" >/dev/null
+admin -X POST --data '{"username":"ci-legacy","email":"ci-legacy@example.test","emailVerified":true,"enabled":true}' "$realm/users" >/dev/null
 FIXTURE
-docker compose run --rm --no-deps identity-init
+log=$(docker compose run --rm --no-deps identity-init)
+echo "$log"
+if [[ -n "${MAIL_API_KEY:-}" ]] && ! grep -q 'equal to the address: 1 changed, 0 not possible' <<< "$log"; then
+  echo 'Existing account did not get its address as sign-in name.' >&2; exit 1
+fi
