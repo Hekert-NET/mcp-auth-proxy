@@ -518,8 +518,9 @@ try{
   await next.close();await b.ctx.close();
   console.log('Real registration, login, credential persistence, delete and user isolation passed.');
 }finally{
-  await browser?.close();
-  mailServer.closeAllConnections();
-  await new Promise(resolve=>mailServer.close(resolve));
-  await new Promise(resolve=>server.close(resolve));
+  // Never wait for the shutdown itself: a browser or connection that lingers kept this process alive for five minutes.
+  const closed=await Promise.race([browser?.close().then(()=>true),new Promise(resolve=>setTimeout(resolve,10000,false))]);
+  if(closed===false)console.log('Browser did not close within 10 seconds.');
 }
+// Only reached when everything passed; an error above already ends the process with status 1.
+process.exit(0);
