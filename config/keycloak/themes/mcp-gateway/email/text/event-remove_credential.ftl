@@ -1,5 +1,5 @@
 <#ftl output_format="plainText">
-<#if (user.username)?has_content>Hi ${user.username},<#else>Hi,</#if>
+<#if (user.firstName)?has_content>Hi ${user.firstName},<#else>Hi,</#if>
 
 A sign-in method was removed from your account. Was this you? Then you do not need to do anything.
 

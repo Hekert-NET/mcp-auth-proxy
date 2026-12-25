@@ -216,6 +216,9 @@ struct Claims {
     nbf: u64,
     #[serde(default)]
     token_type: String,
+    /// Current details of the portal user; only present for tokens of the portal client.
+    #[serde(default)]
+    gateway_account: Option<portal::Account>,
 }
 
 fn audience_matches(aud: &serde_json::Value, resource: &str) -> bool {
@@ -622,6 +625,7 @@ async fn main() -> Result<(), Error> {
         .route("/account/logout", axum::routing::post(portal::logout))
         .route("/account/portal/integrations/{id}/credential", any(portal::credential))
         .route("/account/connect", get(portal::index))
+        .route("/account/profile", get(portal::index))
         .route("/account/connect/state", get(portal::connect_state))
         .route("/oauth/authorize", get(portal::authorize))
         .route("/oauth/continue", get(portal::resume))

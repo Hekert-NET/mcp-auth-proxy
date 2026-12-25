@@ -84,6 +84,8 @@ services:
       JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m"
       # Confirmation mails, only to verified addresses. UPDATE_CREDENTIAL covers the first password of a new account and every change.
       KC_SPI_EVENTS_LISTENER__EMAIL__INCLUDE_EVENTS: UPDATE_CREDENTIAL,REMOVE_CREDENTIAL
+      # Not read by Keycloak: a new release restarts this container, because it caches the sign-in theme.
+      GATEWAY_RELEASE: ${MCP_TAG:-local}
     volumes:
       - keycloak-config:/bootstrap:ro
       - keycloak-import:/opt/keycloak/data/import:ro
