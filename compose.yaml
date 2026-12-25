@@ -1,4 +1,6 @@
-# One self-contained stack. HNetManager manages only the published ingress.
+# The stack as it runs on a server. PostgreSQL is external: DATABASE_SERVER (host:port).
+# compose.override.yaml adds a bundled PostgreSQL for local use and tests.
+# HNetManager manages only the published ingress.
 services:
   setup:
     image: mcp-auth-proxy:${MCP_TAG:-local}
@@ -6,6 +8,8 @@ services:
     entrypoint: ["/bin/bash", "/app/stack/setup.sh"]
     environment:
       PUBLIC_BASE_URL: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}
+      DATABASE_SERVER: ${DATABASE_SERVER:-postgres:5432}
+      GATEWAY_DATABASE: ${GATEWAY_DATABASE:-gateway}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     volumes:
@@ -19,25 +23,6 @@ services:
       - bao-recovery:/bootstrap/recovery
     network_mode: none
     restart: "no"
-
-  postgres:
-    image: postgres:16
-    environment:
-      POSTGRES_PASSWORD_FILE: /bootstrap/admin_password
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-      - pg-config:/bootstrap:ro
-      - pg-config:/docker-entrypoint-initdb.d:ro
-    networks: [database]
-    depends_on:
-      setup: {condition: service_completed_successfully}
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    mem_limit: 512m
 
   openbao:
     image: ghcr.io/openbao/openbao:2.4.4@sha256:01bdba095690b1fe7cc1ec956ca422cfe01fd9a994ea28d9a6a2f84886dc9569
@@ -83,7 +68,7 @@ services:
         exec /opt/keycloak/bin/kc.sh start --import-realm
     environment:
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_URL: jdbc:postgresql://${DATABASE_SERVER:-postgres:5432}/keycloak
       KC_DB_USERNAME: keycloak
       KC_BOOTSTRAP_ADMIN_USERNAME: gateway-admin
       KC_HOSTNAME: ${HNET_PUBLIC_URL:-${PUBLIC_BASE_URL:-https://localhost}}/auth
@@ -97,10 +82,9 @@ services:
       - keycloak-config:/bootstrap:ro
       - keycloak-import:/opt/keycloak/data/import:ro
       - keycloak-theme:/opt/keycloak/themes:ro
-    networks: [database, auth]
+    networks: [auth]
     depends_on:
       setup: {condition: service_completed_successfully}
-      postgres: {condition: service_healthy}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; read -r line <&3; [[ \"$$line\" == *' 200 '* ]]"]
@@ -146,10 +130,9 @@ services:
       PORTAL_CLIENT_SECRET_FILE: /runtime/portal_secret
     volumes:
       - gateway-config:/runtime:ro
-    networks: [database, vault, auth, ingress]
+    networks: [vault, auth, ingress]
     depends_on:
       setup: {condition: service_completed_successfully}
-      postgres: {condition: service_healthy}
       vault-manager: {condition: service_healthy}
       keycloak: {condition: service_healthy}
       identity-init: {condition: service_completed_successfully}
@@ -192,7 +175,6 @@ services:
     mem_limit: 128m
 
 networks:
-  database: {internal: true}
   vault: {internal: true}
   auth: {}
   ingress: {}
@@ -205,4 +187,3 @@ volumes:
   bao-config:
   bao-data:
   bao-recovery:
-  postgres-data:
