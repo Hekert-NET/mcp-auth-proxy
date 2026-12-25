@@ -9,14 +9,19 @@ use tokio::sync::Mutex;
 
 const LOGIN: &str = "__Host-mcp_login";
 const SESSION: &str = "__Host-mcp_session";
+/// Left behind by "Sign out": the next sign-in must ask for the password.
+const SIGNED_OUT: &str = "__Host-mcp_signed_out";
+const SIGNED_OUT_TTL: u64 = 43200;
 const CONNECT: &str = "__Host-mcp_connect";
 const CONNECT_TTL: u64 = 900;
 const CAPACITY: usize = 4096;
 struct Entry { secret: Zeroizing<String>, until: Instant }
+/// The refresh token is only used to end the Keycloak session on sign-out.
+struct Session { access: Zeroizing<String>, refresh: Option<Zeroizing<String>>, until: Instant }
 /// A ChatGPT authorization request parked while the wizard runs.
 struct Connect { query: String, integration: &'static str, state: Option<String>, until: Instant }
 #[derive(Default)]
-struct Store { pending: HashMap<String,Entry>, sessions: HashMap<String,Entry>, connects: HashMap<String,Connect> }
+struct Store { pending: HashMap<String,Entry>, sessions: HashMap<String,Session>, connects: HashMap<String,Connect> }
 impl Store {
     fn prune(&mut self) {
         let now=Instant::now();
@@ -26,7 +31,7 @@ impl Store {
     }
 }
 pub struct Portal {
-    authorization: Url, token: Url, redirect: Url, origin: String,
+    authorization: Url, token: Url, end_session: Url, redirect: Url, origin: String,
     client_id: String, client_secret: Zeroizing<String>, scope: String,
     index: Vec<u8>, js: Vec<u8>, css: Vec<u8>, store: Mutex<Store>,
 }
@@ -41,13 +46,16 @@ impl Portal {
         if authorization.origin()!=cfg.issuer.origin() || (!cfg.bundled && token.origin()!=cfg.issuer.origin()){
             return Err("Portal OAuth URLs must share issuer origin".into());
         }
+        let mut end_session=token.clone();
+        let path=token.path().strip_suffix("/token").map(|b|format!("{b}/logout")).ok_or("Invalid PORTAL_TOKEN_URL")?;
+        end_session.set_path(&path);
         let client_id=required("PORTAL_CLIENT_ID")?;
         if client_id==cfg.client_id{return Err("Separate portal client required".into());}
         let mut scopes:Vec<_>=cfg.integrations.values().map(|i|i.credential_scope.as_str()).collect();
         scopes.sort_unstable();
         let dir=env::var("PORTAL_ASSETS_DIR").unwrap_or_else(|_|"portal/dist".into());
         let dir=std::path::Path::new(&dir);
-        Ok(Some(Self{authorization,token,client_id,
+        Ok(Some(Self{authorization,token,end_session,client_id,
             redirect:cfg.public_base.join("/account/callback")?,
             origin:cfg.public_base.origin().ascii_serialization(),
             client_secret:secret("PORTAL_CLIENT_SECRET")?,scope:format!("openid {}",scopes.join(" ")),
@@ -90,7 +98,7 @@ fn protected(origin:&str,h:&HeaderMap,m:&Method)->bool{
 }
 async fn session_token(p:&Portal,h:&HeaderMap)->Option<Zeroizing<String>>{
     let id=cookie(h,SESSION)?;
-    let mut s=p.store.lock().await;s.prune();s.sessions.get(&id).map(|v|v.secret.clone())
+    let mut s=p.store.lock().await;s.prune();s.sessions.get(&id).map(|v|v.access.clone())
 }
 fn now()->Option<u64>{SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_secs())}
 fn permitted(app:&App,c:&Claims,t:u64)->Vec<String>{
@@ -126,6 +134,9 @@ pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQu
         .append_pair("code_challenge",&challenge(verifier.as_str())).append_pair("code_challenge_method","S256");
     // Keycloak asks for the current sign-in again before it changes a password.
     if q.password.as_deref()==Some("1"){url.query_pairs_mut().append_pair("kc_action","UPDATE_PASSWORD");}
+    if h.get_all(header::COOKIE).iter().any(|v|v.to_str().is_ok_and(|v|v.contains(SIGNED_OUT)))&&q.create.is_none(){
+        url.query_pairs_mut().append_pair("prompt","login");
+    }
     {let mut s=p.store.lock().await;s.prune();
         if let Some(old)=cookie(&h,LOGIN){s.pending.remove(&old);}
         if s.pending.len()>=CAPACITY{return error(StatusCode::SERVICE_UNAVAILABLE);}
@@ -136,7 +147,7 @@ pub async fn login(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<LoginQu
 #[derive(Deserialize)]
 pub struct Callback {state:Option<String>,code:Option<String>}
 #[derive(Deserialize)]
-struct TokenResponse{access_token:String,token_type:String}
+struct TokenResponse{access_token:String,token_type:String,refresh_token:Option<String>}
 pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Callback>)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
     let (Some(state),Some(code))=(q.state,q.code)else{return error(StatusCode::BAD_REQUEST);};
@@ -150,7 +161,7 @@ pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Call
     let Ok(result)=result else{return error(StatusCode::SERVICE_UNAVAILABLE);};
     if !result.status().is_success(){return error(StatusCode::UNAUTHORIZED);}
     let Ok(result)=result.json::<TokenResponse>().await else{return error(StatusCode::SERVICE_UNAVAILABLE);};
-    let token=Zeroizing::new(result.access_token);
+    let token=Zeroizing::new(result.access_token);let refresh=result.refresh_token.map(Zeroizing::new);
     if !result.token_type.eq_ignore_ascii_case("bearer")||token.is_empty()||token.len()>16384||!token.bytes().all(|b|b.is_ascii_graphic()){return error(StatusCode::UNAUTHORIZED);}
     let claims=match introspect(&app,token.as_str()).await{Ok(c)=>c,Err(s)=>return error(s)};
     let Some(t)=now()else{return error(StatusCode::SERVICE_UNAVAILABLE);};
@@ -166,11 +177,12 @@ pub async fn callback(State(app):State<Arc<App>>,h:HeaderMap,Query(q):Query<Call
     {let mut s=p.store.lock().await;s.prune();
         if let Some(old)=cookie(&h,SESSION){s.sessions.remove(&old);}
         if s.sessions.len()>=CAPACITY{return error(StatusCode::SERVICE_UNAVAILABLE);}
-        s.sessions.insert(id.clone(),Entry{secret:token,until:Instant::now()+Duration::from_secs(ttl)});
+        s.sessions.insert(id.clone(),Session{access:token,refresh,until:Instant::now()+Duration::from_secs(ttl)});
     }
     let connecting=match cookie(&h,CONNECT){Some(c)=>p.store.lock().await.connects.contains_key(&c),None=>false};
     let mut r=Redirect::to(if connecting{"/oauth/continue"}else{"/account"}).into_response();
-    r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,"",0));r.headers_mut().append(header::SET_COOKIE,set_cookie(SESSION,&id,ttl));harden(r)
+    r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,"",0));r.headers_mut().append(header::SET_COOKIE,set_cookie(SESSION,&id,ttl));
+    r.headers_mut().append(header::SET_COOKIE,set_cookie(SIGNED_OUT,"",0));harden(r)
 }
 pub async fn session(State(app):State<Arc<App>>,h:HeaderMap)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
@@ -185,9 +197,17 @@ pub async fn session(State(app):State<Arc<App>>,h:HeaderMap)->Response{
 pub async fn logout(State(app):State<Arc<App>>,h:HeaderMap)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
     if !protected(&p.origin,&h,&Method::POST){return error(StatusCode::FORBIDDEN);}
-    {let mut s=p.store.lock().await;if let Some(id)=cookie(&h,SESSION){s.sessions.remove(&id);}if let Some(id)=cookie(&h,LOGIN){s.pending.remove(&id);}}
+    let session={let mut s=p.store.lock().await;if let Some(id)=cookie(&h,LOGIN){s.pending.remove(&id);}cookie(&h,SESSION).and_then(|id|s.sessions.remove(&id))};
+    // Also end the Keycloak session, or the next sign-in would not ask for a password. Offline access of MCP clients stays.
+    // When this fails or the portal session was already gone, the cookie below still forces a new sign-in.
+    if let Some(refresh)=session.and_then(|s|s.refresh){
+        let ended=app.client.post(p.end_session.clone()).basic_auth(&p.client_id,Some(p.client_secret.as_str()))
+            .form(&[("refresh_token",refresh.as_str())]).timeout(Duration::from_secs(8)).send().await;
+        if !ended.is_ok_and(|r|r.status().is_success()){eprintln!("portal sign-out: Keycloak session not ended");}
+    }
     let mut r=StatusCode::NO_CONTENT.into_response();
-    r.headers_mut().append(header::SET_COOKIE,set_cookie(SESSION,"",0));r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,"",0));harden(r)
+    r.headers_mut().append(header::SET_COOKIE,set_cookie(SESSION,"",0));r.headers_mut().append(header::SET_COOKIE,set_cookie(LOGIN,"",0));
+    r.headers_mut().append(header::SET_COOKIE,set_cookie(SIGNED_OUT,"1",SIGNED_OUT_TTL));harden(r)
 }
 pub async fn credential(State(app):State<Arc<App>>,Path(id):Path<String>,mut req:Request)->Response{
     let Some(p)=&app.portal else{return error(StatusCode::NOT_FOUND);};
@@ -325,5 +345,5 @@ mod tests{
         assert!(parse_authorize(&format!("{ok}&x={}","a".repeat(5000))).is_none());
         assert!(parse_authorize("").is_none());
     }
-    #[test]fn expiry(){let mut s=Store::default();s.sessions.insert("old".into(),Entry{secret:Zeroizing::new("x".into()),until:Instant::now()});s.prune();assert!(s.sessions.is_empty());}
+    #[test]fn expiry(){let mut s=Store::default();s.sessions.insert("old".into(),Session{access:Zeroizing::new("x".into()),refresh:None,until:Instant::now()});s.prune();assert!(s.sessions.is_empty());}
 }
