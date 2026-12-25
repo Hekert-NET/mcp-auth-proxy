@@ -521,5 +521,7 @@ try{
   await browser?.close();
   mailServer.closeAllConnections();
   await new Promise(resolve=>mailServer.close(resolve));
+  // Connections that are still open would keep this process alive for minutes.
+  server.closeAllConnections();
   await new Promise(resolve=>server.close(resolve));
 }
