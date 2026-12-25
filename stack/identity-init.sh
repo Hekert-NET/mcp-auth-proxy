@@ -51,20 +51,37 @@ admin "$path" | jq -e '[.[]|select(.name|startswith("account-"))] | length==6 an
 echo "Keycloak account details verified for the profile page."
 
 # Mail for confirming accounts and passwords. Keycloak imports realm files only once, so set it here.
-# Users sign in with their username; the address is for confirmation and recovery only.
+# With mail on, the confirmed address is also the sign-in name. Keycloak then keeps the two equal.
 mail="${MAIL_ENABLED:-false}"
 if [[ "$mail" == true && ! "${MAIL_FROM:-}" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]]; then
   echo "Missing or invalid MAIL_FROM: required with MAIL_API_KEY"; exit 1
 fi
+# Accounts from before this setting: sign-in name = address. The account itself, and so its saved keys, stays the same.
+# An account without an address keeps its name until its owner enters one at the next sign-in.
+# Before the setting goes on: after that Keycloak reports the address as the name while the stored one is still the old.
+if [[ "$mail" == true ]] && admin "$base/admin/realms/mcp" | jq -e '.registrationEmailAsUsername!=true' >/dev/null; then
+  # Keycloak only accepts another name while editing is on; the realm settings below turn it off again.
+  admin -X PUT --data '{"editUsernameAllowed":true}' "$base/admin/realms/mcp" >/dev/null
+  first=0; renamed=0; skipped=0
+  while users=$(admin "$base/admin/realms/mcp/users?briefRepresentation=false&first=$first&max=100") && [[ "$(jq length <<< "$users")" != 0 ]]; do
+    while read -r user; do
+      if admin -X PUT --data "$user" "$base/admin/realms/mcp/users/$(jq -r .id <<< "$user")" >/dev/null 2>&1; then renamed=$((renamed+1))
+      else skipped=$((skipped+1)); fi
+    done < <(jq -c '.[] | select((.email // "")!="" and (.username|ascii_downcase)!=(.email|ascii_downcase)) | .username=.email' <<< "$users")
+    first=$((first+100))
+  done
+  echo "Keycloak sign-in names equal to the address: $renamed changed, $skipped not possible."
+fi
 mail_realm=$(admin "$base/admin/realms/mcp" | jq -c --argjson on "$mail" --arg from "${MAIL_FROM:-}" '
   {realm, emailTheme:"mcp-gateway", verifyEmail:$on, resetPasswordAllowed:$on,
+   registrationEmailAsUsername:$on, loginWithEmailAllowed:$on, editUsernameAllowed:false, duplicateEmailsAllowed:false,
    smtpServer:(if $on then {host:"mailer",port:"2525",from:$from,fromDisplayName:"MCP Gateway",auth:"false",ssl:"false",starttls:"false"} else {} end),
    # Default is five minutes, often too short for mail.
    attributes:((.attributes // {}) + {"actionTokenGeneratedByUserLifespan.verify-email":"86400","actionTokenGeneratedByUserLifespan.reset-credentials":"3600"}),
    eventsListeners:(((.eventsListeners // []) - ["email"]) + (if $on then ["email"] else [] end))}')
 admin -X PUT --data "$mail_realm" "$base/admin/realms/mcp" >/dev/null
 admin "$base/admin/realms/mcp" | jq -e --argjson on "$mail" '
-  .emailTheme=="mcp-gateway" and .verifyEmail==$on and .resetPasswordAllowed==$on and
+  .emailTheme=="mcp-gateway" and .verifyEmail==$on and .resetPasswordAllowed==$on and .registrationEmailAsUsername==$on and .editUsernameAllowed==false and
   ((.eventsListeners|index("email"))!=null)==$on and ((.smtpServer.host=="mailer")==$on)' >/dev/null
 # A new address only replaces the old one after confirmation, so changing it needs mail.
 action_url="$base/admin/realms/mcp/authentication/required-actions/UPDATE_EMAIL"
@@ -72,8 +89,8 @@ admin "$action_url" | jq -c --argjson on "$mail" '.enabled=$on | .defaultAction=
 admin "$action_url" | jq -e --argjson on "$mail" '.enabled==$on' >/dev/null
 echo "Keycloak account mail verified (enabled: $mail)."
 
-# Reconcile the intended registration profile for existing realms: a username, plus an address only when
-# mail is on. Preserve all unrelated attributes/validators.
+# Reconcile the intended registration profile for existing realms: an address when mail is on,
+# otherwise a username only. Preserve all unrelated attributes/validators.
 profile_url="$base/admin/realms/mcp/users/profile"
 profile=$(admin "$profile_url")
 requirements='

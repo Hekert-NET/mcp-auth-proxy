@@ -107,12 +107,13 @@ try{
     const ctx=await browser.newContext({ignoreHTTPSErrors:true});
     const page=await ctx.newPage();
     const waitForPortal=observeAccountFlow(page);
-    const username='ci-'+randomBytes(8).toString('hex');
     await page.goto(origin+'/account');
     await page.getByRole('link',{name:/Sign in or create account/}).click();
     await page.getByRole('link',{name:/register/i}).click();
     const email=newEmail();
-    await page.locator('input[name="username"]').fill(username);
+    // The address is the sign-in name: no separate username.
+    await page.locator('input[name="email"]').waitFor({timeout:15000});
+    assert.equal(await page.locator('input[name="username"]').count(),0);
     await page.locator('input[name="email"]').fill(email);
     // Keycloak asks for the password only after the address is confirmed.
     assert.equal(await page.locator('input[type="password"]').count(),0);
@@ -129,10 +130,10 @@ try{
     await page.locator('#kc-passwd-update-form [type="submit"]').click();
     await waitForPortal('New account registration');
     await page.getByRole('button',{name:/Clockify.*Set up/}).waitFor();
-    assert.ok((await mail(email,saved)).tekst.includes(username));
+    assert.ok((await mail(email,saved)).tekst.includes(email));
     assert.equal(new URL(page.url()).pathname,'/account');
     console.log('Registered real user and completed OAuth callback.');
-    return {ctx,page,username,password,email};
+    return {ctx,page,password,email};
   }
   async function api(page,method='GET',value){
     return page.evaluate(async({endpoint,method,value})=>{
@@ -150,14 +151,14 @@ try{
   assert.deepEqual(await api(b.page),{status:200,body:{connected:false}});
   assert.equal((await api(b.page,'PUT','fictional-ci-key-b')).status,204);
   assert.deepEqual(await api(a.page),{status:200,body:{connected:true}});
-  // New browser context ensures a real username/password sign-in, not SSO reuse.
+  // New browser context ensures a real address/password sign-in, not SSO reuse.
   await a.ctx.close();
   const next=await browser.newContext({ignoreHTTPSErrors:true});
   const page=await next.newPage();
   const waitForExistingAccount=observeAccountFlow(page);
   await page.goto(origin+'/account');
   await page.getByRole('link',{name:/Sign in or create account/}).click();
-  await page.locator('input[name="username"]').fill(a.username);
+  await page.locator('input[name="username"]').fill(a.email);
   await page.locator('input[name="password"]').fill(a.password);
   await page.locator('#kc-login').click();
   await waitForExistingAccount('Existing account sign-in');
@@ -223,7 +224,7 @@ try{
     }
     if (await login.isVisible()) {
       phase='identity sign-in';
-      await page.locator('input[name="username"]').fill(a.username);
+      await page.locator('input[name="username"]').fill(a.email);
       await login.fill(a.password);
       await page.locator('#kc-login').click();
     }
@@ -335,7 +336,6 @@ try{
     phase='new account registration';
     await w.page.getByRole('link',{name:'No, create an account'}).click();
     await w.page.locator('#kc-register-form').waitFor({timeout:15000});
-    await w.page.locator('input[name="username"]').fill('ci-'+randomBytes(8).toString('hex'));
     const email=newEmail();
     await w.page.locator('input[name="email"]').fill(email);
     await w.page.locator('#kc-register-form [type="submit"]').click();
@@ -424,7 +424,7 @@ try{
     const waitForReset=observeAccountFlow(page);
     await page.goto(origin+'/account/login');
     await page.getByRole('link',{name:/forgot/i}).click();
-    await page.locator('input[name="username"]').fill(b.username);
+    await page.locator('input[name="username"]').fill(b.email);
     await page.locator('#kc-reset-password-form [type="submit"]').click();
     await page.goto(linkIn(await mail(b.email,'Reset your password')));
     await page.locator('#kc-passwd-update-form').waitFor({timeout:15000});
@@ -438,7 +438,7 @@ try{
     const p=await again.newPage();
     const waitForSignIn=observeAccountFlow(p);
     await p.goto(origin+'/account/login');
-    await p.locator('input[name="username"]').fill(b.username);
+    await p.locator('input[name="username"]').fill(b.email);
     await p.locator('input[name="password"]').fill(password);
     await p.locator('#kc-login').click();
     await waitForSignIn('Sign-in with the new password');
@@ -451,7 +451,7 @@ try{
       await p.getByRole('button',{name:'Sign out'}).click();
       await p.getByRole('link',{name:/Sign in or create account/}).click();
       await p.locator('input[name="password"]').waitFor({timeout:15000});
-      if(await p.locator('input[name="username"]').isVisible())await p.locator('input[name="username"]').fill(b.username);
+      if(await p.locator('input[name="username"]').isVisible())await p.locator('input[name="username"]').fill(b.email);
       await p.locator('input[name="password"]').fill(password);
       await p.locator('#kc-login').click();
       await waitForSignIn('Sign-in after sign-out');
@@ -470,13 +470,12 @@ try{
     await heading.or(page.locator('#kc-login')).first().waitFor({timeout:15000});
     // The password reset ended this session.
     if(await page.locator('#kc-login').isVisible()){
-      await page.locator('input[name="username"]').fill(b.username);
+      await page.locator('input[name="username"]').fill(b.email);
       await page.locator('input[name="password"]').fill(b.password);
       await page.locator('#kc-login').click();
     }
     await heading.waitFor({timeout:15000});
-    await field('Username').getByText(b.username).waitFor();
-    await field('Email address').getByText('Confirmed',{exact:true}).waitFor();
+    await field('Email address').getByText(/^Confirmed/).waitFor();
     phase='profile name';
     await page.getByRole('link',{name:'Change name'}).click();
     await page.locator('input[name="firstName"]').waitFor({timeout:15000});
@@ -502,7 +501,13 @@ try{
     const proceed=p.getByRole('link',{name:/proceed|click here/i});
     if(await proceed.isVisible())await proceed.click();
     await field('Email address').getByText(fresh,{exact:true}).waitFor({timeout:15000});
-    await field('Email address').getByText('Confirmed',{exact:true}).waitFor();
+    await field('Email address').getByText(/^Confirmed/).waitFor();
+    phase='sign in with the new address';
+    await p.goto(origin+'/account/login?to=profile');
+    await p.locator('input[name="username"]').fill(fresh);
+    await p.locator('input[name="password"]').fill(b.password);
+    await p.locator('#kc-login').click();
+    await p.locator('.row',{hasText:'Email address'}).getByText(fresh,{exact:true}).waitFor({timeout:15000});
     await phone.close();
   } catch (error) {
     throw new Error('Profile failed at '+phase+'; '+String(error.message).split('\n')[0]);

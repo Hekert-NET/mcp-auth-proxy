@@ -67,11 +67,11 @@ function Profile(){
  {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Your sign-in expired.</p><a className="button" href="/account/login?to=profile">Sign in →</a></article>}
  {state==='error'&&<article className="login"><p>Profile unavailable.</p><button onClick={load}>Try again</button></article>}
  {state==='ready'&&account&&<article className="integration">
-  <Row label="Username" value={account.username}/>
+  {!account.email&&<Row label="Username" value={account.username}/>}
   <Row label="Name" value={name||'Not set'} change="name"/>
   {account.email&&<Row label="Email address" value={account.email} change="email" note={pending
    ?<small className="pending" role="status">Waiting for {pending}. Open the link in the mail we sent there; until then your current address stays.</small>
-   :<small className={account.email_verified?'status saved':'status'}>{account.email_verified?'Confirmed':'Not confirmed'}</small>}/>}
+   :<small className={account.email_verified?'status saved':'status'}>{account.email_verified?'Confirmed':'Not confirmed'} · you sign in with this address</small>}/>}
   <Row label="Password" value="••••••••" change="password"/>
  </article>}</>;
 }
@@ -84,7 +84,7 @@ function App(){
  return <><Brand>{state==='ready'&&<><a className="button secondary" href="/account/profile">My profile</a><button className="secondary" onClick={logout}>Sign out</button></>}</Brand>
  <section className="heading"><h1>{state==='signed-out'?'Welcome to MCP Gateway':'My integrations'}</h1><p>{state==='signed-out'?'Sign in to connect your tools.':'Connect once. Use your tools in any compatible MCP client.'}</p></section>
  {state==='loading'&&<p role="status">Loading…</p>}
- {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Sign in with Google or your username and password. New here? Create an account on the next screen.</p><a className="button" href="/account/login">Sign in or create account →</a></article>}
+ {state==='signed-out'&&<article className="login"><h2>Sign in</h2><p>Sign in with Google or your email address and password. New here? Create an account on the next screen.</p><a className="button" href="/account/login">Sign in or create account →</a></article>}
  {state==='error'&&<article className="login"><p>Account unavailable.</p><button onClick={load}>Try again</button></article>}
  {state==='ready'&&(items.length?items.map(item=><Card key={item.id} item={item} expired={expired}/>):<p>No integrations available for this account.</p>)}
  {message&&<p role="status">{message}</p>}
@@ -120,7 +120,7 @@ function Wizard(){
  {state==='error'&&<article className="login"><p>Something went wrong.</p><button onClick={load}>Try again</button></article>}
  {state==='none'&&<article className="login"><h2>No connection in progress</h2><p>This page expired or was opened directly. Start the connection again from ChatGPT.</p><a className="button secondary" href="/account">Go to my account</a></article>}
  {state==='ready'&&info&&!info.signed_in&&<article className="login wizard"><Steps step={1}/>
-  <h2>Do you have an account?</h2><p>Sign in with your MCP Gateway account. Use your <strong>username</strong>, not your email address.</p>
+  <h2>Do you have an account?</h2><p>Sign in with the email address of your MCP Gateway account.</p>
   <div className="actions"><a className="button" href="/account/login">Yes, sign in →</a><a className="button secondary" href="/account/login?create=1">No, create an account</a></div>
   <Cancel/></article>}
  {state==='ready'&&info&&info.signed_in&&<article className="login wizard"><Steps step={2}/>
