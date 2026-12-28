@@ -147,8 +147,8 @@ async def read_verified_page(page, c: dict, name: str, document: str | None = No
             'toelichting': 'Alleen zichtbare rijen op deze geverifieerde pagina; paginering, filters en historie zijn niet bewezen.'}
 
 
-def build_mcp(profile: Path, config_path: Path) -> FastMCP:
-    app = FastMCP('Nmbrs ESS (local read-only)', instructions='Alleen eigen zichtbare gegevens. Geen mutaties of aanvragen indienen. Een leeg resultaat is geen bewijs dat er geen verlof bestaat.')
+def build_mcp(profile: Path, config_path: Path, *, private_http: bool = False) -> FastMCP:
+    app = FastMCP('Nmbrs ESS (local read-only)', instructions='Alleen eigen zichtbare gegevens. Geen mutaties of aanvragen indienen. Een leeg resultaat is geen bewijs dat er geen verlof bestaat.', json_response=private_http, stateless_http=private_http, log_level='WARNING' if private_http else 'INFO')
     lock = asyncio.Lock()
     annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 

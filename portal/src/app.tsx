@@ -3,7 +3,8 @@ import {createRoot} from 'react-dom/client';
 type Integration={id:string;name:string;url:string;scope:string};
 type Status='loading'|'missing'|'saved'|'error';
 const details:Record<string,{description:string;initial:string;help?:string}>={
- clockify:{description:'Time tracking & project management',initial:'C',help:'https://clockify.me/help/getting-started/clockify-api'}
+ clockify:{description:'Time tracking & project management',initial:'C',help:'https://clockify.me/help/getting-started/clockify-api'},
+ nmbrs:{description:'Read only your own payroll documents and leave',initial:'N'}
 };
 async function api(path:string,method='GET',body?:object){
  const headers:Record<string,string>={'X-Portal-Request':'1'};
@@ -22,7 +23,7 @@ function Card({item,expired}:{item:Integration;expired:()=>void}){
   try{const r=await api(path,'DELETE');if(r.status===401){expired();return;}if(!r.ok)throw Error();setStatus('missing');setEditing(false);setMessage('Your key is removed here. Want to stop it completely? Then delete it in the app it came from too.');}catch{setMessage('Could not remove your key.');}finally{setBusy(false);}}
  async function copy(){try{await navigator.clipboard.writeText(item.url);setMessage('Link copied.');}catch{setMessage('Copying did not work. Select the link and copy it yourself.');}}
  function toggle(){if(busy)return;setExpanded(!expanded);setEditing(false);setMessage('');}
- const saved=status==='saved';
+ const saved=status==='saved', isNmbrs=item.id==='nmbrs', keyLabel=isNmbrs?'Private worker key':'API key';
  return <article className="integration">
   <button className="integration-head" onClick={toggle} disabled={busy} aria-expanded={expanded} aria-controls={'detail-'+item.id}>
    <span className={'mark '+(item.id==='clockify'?'clockify':'')}>{details[item.id]?.initial||item.name.slice(0,1).toUpperCase()}</span><span className="summary"><strong>{item.name}</strong><small>{details[item.id]?.description||'Connect this app'}</small></span>
@@ -31,16 +32,16 @@ function Card({item,expired}:{item:Integration;expired:()=>void}){
   {expanded&&<div className="detail" id={'detail-'+item.id}>
    {status==='error'&&<button className="secondary" onClick={refresh}>Try again</button>}
    {status==='missing'&&<form autoComplete="off" onSubmit={save}>
-    <h3>Connect {item.name}</h3><p>Paste your API key from {item.name}. That is a kind of password that lets us work in {item.name} for you.</p>
-    <label htmlFor={'key-'+item.id}>API key</label><input id={'key-'+item.id} ref={key} type="password" autoComplete="new-password" spellCheck={false} required maxLength={4096}/>
+    <h3>Connect {item.name}</h3><p>{isNmbrs?'Use the private worker key provided by the administrator. Never enter your Nmbrs password or browser cookies here.':<>Paste your API key from {item.name}. That is a kind of password that lets us work in {item.name} for you.</>}</p>
+    <label htmlFor={'key-'+item.id}>{keyLabel}</label><input id={'key-'+item.id} ref={key} type="password" autoComplete="new-password" spellCheck={false} required maxLength={4096}/>
     {details[item.id]?.help&&<a className="help" href={details[item.id].help} target="_blank" rel="noreferrer">Where do I find my API key? ↗</a>}
     <div className="actions"><button disabled={busy}>{busy?'Saving…':'Save & continue'}</button><button type="button" className="secondary" onClick={toggle} disabled={busy}>Cancel</button></div>
    </form>}
    {saved&&<><h3>Your link</h3><div className="copy-row"><code>{item.url}</code><button className="secondary" onClick={copy}>Copy</button></div>
     <p className="hint">Paste this link in ChatGPT or another AI app and choose OAuth if it asks. Then sign in with this same account.</p>
-    <details><summary>Technical details</summary><p>Authentication: OAuth 2.1</p><p>Scope: <code>{item.scope}</code></p><p>For ChatGPT, use the pre-registered client ID clockify-mcp and request the displayed scope. The administrator supplies the client secret securely; exact callback URI must match.</p></details>
-    <div className="credential"><span><strong>Your API key</strong><small>Stored safely. We never show it again.</small></span><span aria-hidden="true">••••••••</span></div>
-    {!editing?<div className="actions"><button className="secondary" onClick={()=>{setEditing(true);setMessage('');}}>Replace key</button><button className="danger" onClick={remove} disabled={busy}>Remove</button></div>:<form onSubmit={save} autoComplete="off"><label htmlFor={'replace-'+item.id}>New API key</label><input id={'replace-'+item.id} type="password" ref={key} autoComplete="new-password" maxLength={4096} required/><div className="actions"><button disabled={busy}>{busy?'Saving…':'Save key'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button></div></form>}
+    <details><summary>Technical details</summary><p>Authentication: OAuth 2.1</p><p>Scope: <code>{item.scope}</code></p><p>{isNmbrs?'Use the dedicated Nmbrs OAuth profile authorized by the administrator. Saved worker key does not mean your separate payroll session is active.':'For ChatGPT, use the pre-registered client ID clockify-mcp and request the displayed scope. The administrator supplies the client secret securely; exact callback URI must match.'}</p></details>
+    <div className="credential"><span><strong>Your {keyLabel}</strong><small>Stored safely. We never show it again.</small></span><span aria-hidden="true">••••••••</span></div>
+    {!editing?<div className="actions"><button className="secondary" onClick={()=>{setEditing(true);setMessage('');}}>Replace key</button><button className="danger" onClick={remove} disabled={busy}>Remove</button></div>:<form onSubmit={save} autoComplete="off"><label htmlFor={'replace-'+item.id}>New {keyLabel}</label><input id={'replace-'+item.id} type="password" ref={key} autoComplete="new-password" maxLength={4096} required/><div className="actions"><button disabled={busy}>{busy?'Saving…':'Save key'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button></div></form>}
    </>}
    {message&&<p role="status" className="hint">{message}</p>}
   </div>}

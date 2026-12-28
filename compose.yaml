@@ -164,6 +164,9 @@ services:
       BAO_TOKEN_FILE: /runtime/bao_token
       OAUTH_INTROSPECTION_CLIENT_ID: gateway-resource
       OAUTH_INTROSPECTION_CLIENT_SECRET_FILE: /runtime/introspection_secret
+      # Empty by default; required only when the private Nmbrs manifest is deliberately enabled.
+      NMBRS_WORKER_URL: ${NMBRS_WORKER_URL:-}
+      NMBRS_GATEWAY_SUBJECT: ${NMBRS_GATEWAY_SUBJECT:-}
       PORTAL_ENABLED: "true"
       PORTAL_CLIENT_ID: gateway-account
       PORTAL_CLIENT_SECRET_FILE: /runtime/portal_secret

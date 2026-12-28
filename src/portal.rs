@@ -106,7 +106,7 @@ async fn session_token(p:&Portal,h:&HeaderMap)->Option<Zeroizing<String>>{
 }
 fn now()->Option<u64>{SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_secs())}
 fn permitted(app:&App,c:&Claims,t:u64)->Vec<String>{
-    let mut ids:Vec<_>=app.cfg.integrations.iter().filter(|(_,i)|validate_claims(c,app.cfg.issuer.as_str(),app.cfg.portal_resource.as_str(),&i.credential_scope,t)).map(|(id,_)|id.clone()).collect();
+    let mut ids:Vec<_>=app.cfg.integrations.iter().filter(|(_,i)|super::subject_allowed(i.owner_subject.as_deref(), &c.sub) && validate_claims(c,app.cfg.issuer.as_str(),app.cfg.portal_resource.as_str(),&i.credential_scope,t)).map(|(id,_)|id.clone()).collect();
     ids.sort_unstable();ids
 }
 pub async fn index(State(app):State<Arc<App>>)->Response{
@@ -267,6 +267,7 @@ async fn next_step(app:&App,p:&Portal,h:&HeaderMap,id:&str)->Response{
     let Some((query,integration))=parked else{return clear_connect(harden(Redirect::to("/account").into_response()));};
     let sub=match portal_subject(app,p,h).await{Ok(s)=>s,Err(s)=>return error(s)};
     let Some(sub)=sub else{return harden(Redirect::to("/account/connect").into_response());};
+    if !app.cfg.integrations.get(integration).is_some_and(|i|super::subject_allowed(i.owner_subject.as_deref(), &sub)){return error(StatusCode::FORBIDDEN);}
     match app.vault.exists(app.cfg.issuer.as_str(),&sub,integration).await{
         Ok(true)=>{
             p.store.lock().await.connects.remove(id);
@@ -324,6 +325,7 @@ pub async fn connect_state(State(app):State<Arc<App>>,h:HeaderMap)->Response{
     let Some(integration)=integration else{return error(StatusCode::NOT_FOUND);};
     let Some(i)=app.cfg.integrations.get(integration)else{return error(StatusCode::NOT_FOUND);};
     let sub=match portal_subject(&app,p,&h).await{Ok(s)=>s,Err(s)=>return error(s)};
+    if sub.as_ref().is_some_and(|sub|!super::subject_allowed(i.owner_subject.as_deref(), sub)){return error(StatusCode::FORBIDDEN);}
     let saved=match &sub{Some(sub)=>match app.vault.exists(app.cfg.issuer.as_str(),sub,integration).await{Ok(v)=>v,Err(_)=>return error(StatusCode::SERVICE_UNAVAILABLE)},None=>false};
     harden(Json(json!({"integration":{"id":integration,"name":i.name},"signed_in":sub.is_some(),"saved":saved})).into_response())
 }

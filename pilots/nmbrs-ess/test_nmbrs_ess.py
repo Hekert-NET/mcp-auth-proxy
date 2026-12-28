@@ -5,8 +5,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from playwright.async_api import async_playwright
 import os
+import shutil
 from nmbrs_ess import AccessError, build_mcp, config, own_dir, read_verified_page, trusted_origin
 
+CHROME = '/usr/bin/chromium' if os.path.isfile('/usr/lib/chromium/chromium') else shutil.which('google-chrome')
 ORIGIN = 'https://fixture.nmbrsapp.com'
 CONF = {'origin': ORIGIN, 'identity_selector': '#identity', 'identity_text': 'Own employee',
         'pages': {'verlofsaldo': {'path': '/leave', 'ready': 'h1', 'rows': 'tr.data'}}}
@@ -60,10 +62,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AccessError): await read_verified_page(page, CONF, 'jaaropgaven')
         page.goto.assert_awaited_with(ORIGIN+'/leave', wait_until='domcontentloaded', timeout=20000)
 
-    @unittest.skipUnless(os.path.isfile('/usr/lib/chromium/chromium'), 'Chromium binary not installed')
+    @unittest.skipUnless(CHROME, 'Chromium binary not installed')
     async def test_browser_reads_own_visible_rows(self):
         async with async_playwright() as p:
-            b = await p.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+            b = await p.chromium.launch(executable_path=CHROME, args=['--no-sandbox'])
             try:
                 page = await b.new_page()
                 seen = []
