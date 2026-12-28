@@ -1,0 +1,11 @@
+[integration]
+id = "nmbrs"
+name = "Nmbrs ESS"
+# Do not enable until a private worker, scoped identity and live acceptance pass.
+enabled = false
+allowed_tools = ["nmbrs_loonstroken_ophalen", "nmbrs_jaaropgaven_ophalen", "nmbrs_verlofsaldo_ophalen", "nmbrs_verlofaanvragen_ophalen", "nmbrs_loonstrook_lezen", "nmbrs_jaaropgave_lezen"]
+
+[upstream]
+# Intentionally non-routable placeholder. Operator configures verified TLS ingress.
+url = "https://nmbrs-worker.invalid/mcp"
+header = "x-nmbrs-worker-key"

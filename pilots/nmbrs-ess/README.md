@@ -4,7 +4,7 @@ This standalone Python MCP experiment is **not enabled in the gateway** and is n
 
 ## Release status
 
-This pilot lives under `pilots/nmbrs-ess` deliberately: the Rust gateway requires a manifest for every directory under `integrations`, and the pilot must not be auto-discovered or included in the running gateway image. Merging this source is not activation or a production rollout. No login link is available until the authenticated, isolated worker and live acceptance gate are completed.
+This pilot lives under `pilots/nmbrs-ess` deliberately: the Rust gateway requires a manifest for every directory under `integrations`, and the pilot must not be auto-discovered or included in the running gateway image. The separately supplied `integrations/nmbrs/manifest.toml` is intentionally disabled. Merging this source is not activation or a production rollout. No login link is available until the authenticated, isolated worker and live acceptance gate are completed.
 
 ## Local workflow (Linux, single operator)
 
@@ -24,3 +24,39 @@ The Chromium persistent profile and the gateway OAuth session are different. Key
 ## Tests
 
 `python -m unittest -v` executes synthetic tests without real Nmbrs traffic. The real-browser fixture is skipped if system Chromium is unavailable. Live verification is a separate acceptance gate: prove normal login, exact identity match, four read screens, optional PDF download, session restart, expiry behavior and no data from another employee. No live selectors have been established. No deployment until that gate passes.
+
+## Private worker transport (stage 2, not activated)
+
+`private_worker.py` provides a stateless JSON MCP transport with the same six
+read-only tools. It binds **only** to `127.0.0.1`, requires an independent
+random worker key on every request, rejects browser origins/cookies, and
+never offers a network login, browser control or session export. Run each
+worker under its own Linux account and dedicated profile/config/key directories.
+Do not share these directories between gateway users. Use private encrypted
+storage and never enter a payroll password in the gateway's credential field.
+
+Example after verifying the normal portal login and private page configuration:
+
+```sh
+python private_worker.py init-key --key-file "$HOME/.config/nmbrs-ess/worker.key" \
+  --profile "$HOME/.local/share/nmbrs-ess/profile" --config "$HOME/.config/nmbrs-ess/config.json"
+python private_worker.py serve --key-file "$HOME/.config/nmbrs-ess/worker.key" \
+  --profile "$HOME/.local/share/nmbrs-ess/profile" --config "$HOME/.config/nmbrs-ess/config.json"
+```
+
+The first command creates the key privately without printing it. A trusted
+operator transfers the worker credential into the owner's encrypted gateway
+credential store using an approved private channel, not the Nmbrs credential.
+A private, authenticated TLS ingress (restricted source/network and correct
+loopback upstream Host) is required before connecting the gateway. Never
+publish the loopback worker, a remote browser debug port, or a shared VNC
+session to the Internet. The disabled gateway manifest has an intentionally
+invalid upstream, tool allowlist and no installed identity-provider client.
+Enabling it alone is insufficient and must not be used as a shortcut.
+
+Next acceptance gates: isolated authenticated interactive login/reconnect for
+that gateway identity, verified own-employee selectors, independent worker
+credential/identity binding, scoped Keycloak MCP client, authenticated private
+transport and full end-to-end account-isolation test. Confirm employer/portal
+permission for automated read access before production. No persistent document
+copies or periodic synthetic calls to keep the payroll login alive.
