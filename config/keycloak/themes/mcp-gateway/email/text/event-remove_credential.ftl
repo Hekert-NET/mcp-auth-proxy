@@ -1,4 +1,5 @@
 <#ftl output_format="plainText">
+<#setting time_zone="Europe/Amsterdam">
 <#if (user.firstName)?has_content>Hi ${user.firstName},<#else>Hi,</#if>
 
 A sign-in method was removed from your account. Was this you? Then you do not need to do anything.

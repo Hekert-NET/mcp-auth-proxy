@@ -13,11 +13,14 @@ RUN npm run build
 
 FROM rust:1-bookworm AS build
 WORKDIR /src
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
+# Dependencies in a layer of their own: they only build again when Cargo.lock changes.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -r src
 COPY src ./src
-RUN cargo build --release
+# Newer than the placeholder, or cargo would keep that build.
+RUN touch src/main.rs && cargo build --release --locked
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq openssl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 mcpgateway && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin mcpgateway

@@ -192,6 +192,7 @@ services:
     entrypoint: ["/usr/local/bin/caddy"]
     command: ["run", "--config", "/app/stack/Caddyfile", "--adapter", "caddyfile"]
     environment:
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-10.10.0.1/32}
       XDG_DATA_HOME: /tmp/caddy-data
       XDG_CONFIG_HOME: /tmp/caddy-config
     read_only: true
