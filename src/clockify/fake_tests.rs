@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Fake {
     expenses: Vec<Value>,
+    pto: Vec<Value>,
+    pto_writes: usize,
     entries: Vec<Value>,
     posted_forms: Vec<HashMap<String, String>>,
     posted_entries: Vec<Value>,
@@ -39,6 +41,33 @@ async fn fake(State(s): State<Shared>, method: M, uri: Uri, headers: axum::http:
     if path == "workspaces/w2/projects" { return json(json!([{"id": "q1", "name": "Ander werk"}])); }
     let Some(p) = path.strip_prefix(ws) else { return StatusCode::NOT_FOUND.into_response() };
     match (method.as_str(), p) {
+        ("GET", "time-off/balance/user/u1") => json(json!({"count": 1, "balances": [{
+            "id": "b1", "userId": "u1", "workspaceId": "w1", "policyId": "p-vac",
+            "policyName": "Vacation", "policyTimeUnit": "DAYS", "policyArchived": false,
+            "total": 25, "used": 5, "balance": 20
+        }]})),
+        ("GET", "time-off/balance/assignment/user/u1/policy/p-vac") => json(json!([{"id":"a1","value":25}])),
+        ("POST", "time-off/requests") => {
+            let b: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(b["users"], json!(["u1"]));
+            assert_eq!(b["statuses"], json!(["ALL"]));
+            assert!(b.get("start").is_none());
+            let page = b["page"].as_u64().unwrap() as usize;
+            let size = b["pageSize"].as_u64().unwrap() as usize;
+            let result: Vec<Value> = st.pto.iter().skip((page-1)*size).take(size).cloned().collect();
+            json(json!({"count": st.pto.len(), "requests": result}))
+        }
+        ("POST", "time-off/policies/p-vac/requests") => {
+            let b: Value = serde_json::from_slice(&body).unwrap();
+            assert!(b.get("userId").is_none());
+            assert!(b.get("status").is_none());
+            st.pto_writes += 1;
+            let r = json!({"id": "new-pto", "userId": "u1", "workspaceId": "w1",
+                "policyId": "p-vac", "policyName": "Vacation", "timeUnit": "DAYS",
+                "status": {"statusType":"PENDING"}, "timeOffPeriod": b["timeOffPeriod"]});
+            st.pto.push(r.clone());
+            json(r)
+        }
         ("GET", "projects/p1") => json(json!({"id": "p1", "name": "Intern", "billable": true, "workspaceId": "w1", "clientId": "k1"})),
         ("GET", "projects/p2") => json(json!({"id": "p2", "name": "Klant", "billable": false, "workspaceId": "w1"})),
         ("GET", "clients") => json(json!([{"id": "k1", "name": "Voorbeeldorganisatie"}])),
@@ -343,4 +372,41 @@ async fn receipt_reports_a_changed_amount() {
     let e = tool(&ep, "clockify_expense_bijlage_toevoegen", json!({"id": item["id"], "datum": "2026-11-20",
         "versie": item["versie"], "bestand_base64": pdf_b64("x")})).await.unwrap_err();
     assert!(e.message.contains("bedrag") && e.message.contains("niet opnieuw"), "{}", e.message);
+}
+
+#[tokio::test]
+async fn time_off_reads_all_own_pages_and_uses_leave_dates() {
+    let (ep, st) = start().await;
+    {
+        let mut f = st.lock().unwrap();
+        for i in 0..51 {
+            f.pto.push(json!({"id":format!("pto-{i}"), "userId":"u1", "workspaceId":"w1", "policyId":"p-vac",
+                "policyName":"Vacation", "createdAt":"2025-11-01T10:00:00Z", "timeUnit":"DAYS",
+                "balanceDiff":1, "status":{"statusType": if i == 50 {"REJECTED"} else {"APPROVED"}},
+                "timeOffPeriod":{"period":{"start": if i == 50 {"2026-01-01"} else {"2025-12-01"},
+                    "end": if i == 50 {"2026-01-01"} else {"2025-12-01"}}}}));
+        }
+    }
+    let out = tool(&ep, "clockify_verlofaanvragen", json!({"vanaf":"2026-01-01","tot":"2026-12-31"})).await.unwrap();
+    assert_eq!(out["aanvragen"].as_array().unwrap().len(), 1);
+    assert_eq!(out["aanvragen"][0]["status"], "REJECTED");
+    let balances = tool(&ep, "clockify_verlofsaldi", json!({})).await.unwrap();
+    assert_eq!(balances["saldi"][0]["beschikbaar"], 20);
+    assert!(tool(&ep, "clockify_verloftoekenningen", json!({"beleid_id":"p-vac"})).await.is_ok());
+    assert!(tool(&ep, "clockify_verloftoekenningen", json!({"beleid_id":"other"})).await.is_err());
+    st.lock().unwrap().pto[0]["userId"] = json!("other");
+    assert!(tool(&ep, "clockify_verlofaanvragen", json!({"vanaf":"2026-01-01","tot":"2026-12-31"})).await.is_err());
+}
+
+#[tokio::test]
+async fn time_off_create_needs_confirmation_and_blocks_duplicates() {
+    let (ep, st) = start().await;
+    let mut args = json!({"beleid_id":"p-vac","vanaf":"2026-12-30","tot":"2026-12-30","bevestigd":false});
+    assert!(tool(&ep, "clockify_verlof_aanvragen", args.clone()).await.is_err());
+    assert_eq!(st.lock().unwrap().pto_writes, 0);
+    args["bevestigd"] = json!(true);
+    let result = tool(&ep, "clockify_verlof_aanvragen", args.clone()).await.unwrap();
+    assert_eq!(result["aanvraag"]["status"], "PENDING");
+    assert!(tool(&ep, "clockify_verlof_aanvragen", args).await.is_err());
+    assert_eq!(st.lock().unwrap().pto_writes, 1);
 }
