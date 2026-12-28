@@ -40,6 +40,7 @@
 </#macro>
 <#macro small><p style="margin:0 0 10px;font-size:14px;line-height:1.5;color:#667384;"><#nested></p></#macro>
 <#macro when>
+<#setting time_zone="Europe/Amsterdam">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f7f9fc;border:1px solid #e2e6e9;border-radius:8px;margin:0 0 16px;font-size:14px;">
 <tr><td style="padding:12px 14px 4px;color:#667384;width:90px;">When</td><td style="padding:12px 14px 4px;">${event.date?string("d MMMM yyyy, HH:mm zzz")}</td></tr>
 <tr><td style="padding:4px 14px 12px;color:#667384;">IP address</td><td style="padding:4px 14px 12px;">${event.ipAddress!"unknown"}</td></tr>

@@ -88,7 +88,7 @@ function App(){
  {state==='error'&&<article className="login"><p>Account unavailable.</p><button onClick={load}>Try again</button></article>}
  {state==='ready'&&(items.length?items.map(item=><Card key={item.id} item={item} expired={expired}/>):<p>There are no apps for this account yet.</p>)}
  {message&&<p role="status">{message}</p>}
- <footer><details><summary>How do we handle your keys?</summary><p>We lock your API keys before we store them. We only unlock a key when you use the app it belongs to.</p><p>The administrators of this service could technically get to your keys. You can remove a key here at any time.</p><p>If you sign out, ChatGPT and other AI apps you connected keep working. Want to stop that? Disconnect us in that app.</p></details></footer></>;
+ <footer><details><summary>How do we handle your keys?</summary><p>Your API keys are encrypted before they are stored and are only decrypted when your connected AI agent needs them to interact with the corresponding service.</p><p>As a matter of policy, service administrators do not access or view your API keys.</p><p>You remain in control and can remove your API keys at any time.</p></details></footer></>;
 }
 type Connect={integration:{id:string;name:string};signed_in:boolean;saved:boolean};
 function Steps({step}:{step:1|2}){
