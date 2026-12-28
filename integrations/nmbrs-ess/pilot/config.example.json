@@ -1,0 +1,11 @@
+{
+  "origin": "https://REPLACE_WITH_VERIFIED_PORTAL_HOST",
+  "identity_selector": "REPLACE_WITH_VERIFIED_LOCATOR",
+  "identity_text": "REPLACE_WITH_EXACT_OWN_ACCOUNT_LABEL",
+  "pages": {
+    "loonstroken": {"path": "/REPLACE", "ready": "REPLACE", "rows": "REPLACE"},
+    "jaaropgaven": {"path": "/REPLACE", "ready": "REPLACE", "rows": "REPLACE"},
+    "verlofsaldo": {"path": "/REPLACE", "ready": "REPLACE", "rows": "REPLACE"},
+    "verlofaanvragen": {"path": "/REPLACE", "ready": "REPLACE", "rows": "REPLACE"}
+  }
+}
