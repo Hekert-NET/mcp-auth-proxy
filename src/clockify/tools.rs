@@ -121,6 +121,32 @@ fn specs() -> Vec<Spec> {
             meta: Some(json!({"openai/fileParams": ["bestand"]})),
         },
         Spec {
+            name: "clockify_verlofaanvragen",
+            description: "Lees de eigen formele Clockify Time Off-aanvragen die overlappen met een inclusieve periode (JJJJ-MM-DD, maximaal 366 dagen), alle door Clockify geretourneerde statussen. Geen urenboekingen. De saldo-mutatie betreft de gehele aanvraag.",
+            properties: json!({"vanaf": s, "tot": s}),
+            required: &["vanaf", "tot"], read_only: true, destructive: false, meta: None,
+        },
+        Spec {
+            name: "clockify_verlofsaldi",
+            description: "Lees de actuele eigen Time Off-saldi per verlofbeleid (opgebouwd, gebruikt en beschikbaar in de door Clockify geretourneerde eenheid). Geen historische peildatum. Beleid-id is nodig bij een nieuwe aanvraag.",
+            properties: json!({}),
+            required: &[], read_only: true, destructive: false, meta: None,
+        },
+        Spec {
+            name: "clockify_verloftoekenningen",
+            description: "Lees de eigen Time Off-saldotoekenningen voor een beleid uit clockify_verlofsaldi. Geeft de API-gegevens terug, geen berekende historische stand.",
+            properties: json!({"beleid_id": s}),
+            required: &["beleid_id"], read_only: true, destructive: false, meta: None,
+        },
+        Spec {
+            name: "clockify_verlof_aanvragen",
+            description: "Dien uitsluitend eigen formeel Time Off-verlof in voor een actief eigen beleid. Kies beleid uit clockify_verlofsaldi; datums inclusief, hele dagen voor DAYS/HOURS of één halve dag bij DAYS. Precieze uren nog niet ondersteund. Vraag expliciete bevestiging van beleid, periode, dagdeel en opmerking voordat bevestigd=true wordt gegeven. Clockify bepaalt de status en afschrijving. Na onbekende uitkomst eerst eigen aanvragen controleren; niet blind opnieuw indienen.",
+            properties: json!({"beleid_id": s, "vanaf": s, "tot": s,
+                "dagdeel": {"type": S, "enum": ["hele_dag","ochtend","middag"]},
+                "opmerking": s, "bevestigd": b}),
+            required: &["beleid_id","vanaf","tot","bevestigd"], read_only: false, destructive: false, meta: None,
+        },
+        Spec {
             name: "clockify_rapport",
             description: "Bevraag eigen uren of expenses over inclusieve datums (JJJJ-MM-DD). Eigen uren geven boekingsintervallen met \
                 id, omschrijving en tag-ids; groeperen (omschrijving of tag) geeft totalen per omschrijving of tag. collegas=true \
@@ -212,6 +238,11 @@ pub async fn call(c: &Clockify<'_>, name: &str, args: &Value) -> R<Value> {
         "clockify_rit_boeken" => book_trip(c, &a).await,
         "clockify_expense_verwijderen" => delete_expense(c, &a).await,
         "clockify_expense_bijlage_toevoegen" => attach_receipt(c, &a).await,
+        "clockify_verlofaanvragen" => time_off::requests(c, a.req("vanaf")?, a.req("tot")?).await,
+        "clockify_verlofsaldi" => time_off::balances(c).await,
+        "clockify_verloftoekenningen" => time_off::history(c, a.req("beleid_id")?).await,
+        "clockify_verlof_aanvragen" => time_off::create(c, a.req("beleid_id")?, a.req("vanaf")?, a.req("tot")?,
+            a.s("dagdeel")?, a.s("opmerking")?, a.b("bevestigd")?.unwrap_or(false)).await,
         "clockify_rapport" => report(c, &a).await,
         _ => fail("Onbekende tool."),
     }
@@ -878,7 +909,7 @@ mod tests {
     fn tool_list_is_strict_and_annotated() {
         let list = list();
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 16);
         for t in tools {
             assert_eq!(t["inputSchema"]["additionalProperties"], false);
             assert!(t["annotations"]["readOnlyHint"].is_boolean());
