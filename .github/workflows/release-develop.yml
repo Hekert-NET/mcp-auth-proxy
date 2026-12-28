@@ -35,12 +35,26 @@ jobs:
         run: node tests/clockify-tools-fixture.mjs
       - name: Credential isolation and authorized gateway (real PostgreSQL/OpenBao)
         run: bash tests/credential-isolation.sh
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the candidate image exactly once
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          provenance: false
+          tags: mcp-auth-proxy:candidate
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            net.hekert.source-fingerprint=${{ steps.source.outputs.fingerprint }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Always with the latest Debian packages.
+          no-cache-filters: runtime
+      - name: Package the candidate
         env:
           FINGERPRINT: ${{ steps.source.outputs.fingerprint }}
         run: |
           set -euo pipefail
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "net.hekert.source-fingerprint=$FINGERPRINT" -t mcp-auth-proxy:candidate .
           mkdir candidate
           docker save mcp-auth-proxy:candidate | gzip -1 > candidate/images.tar.gz
           tar -czf candidate/bundle.tar.gz compose.yaml
