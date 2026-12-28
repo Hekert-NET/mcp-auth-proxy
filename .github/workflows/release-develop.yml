@@ -33,6 +33,12 @@ jobs:
           cargo +stable clippy --all-targets
       - name: Clockify tool fixture
         run: node tests/clockify-tools-fixture.mjs
+      - name: Nmbrs private worker synthetic tests (no live portal traffic)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/nmbrs-venv"
+          "$RUNNER_TEMP/nmbrs-venv/bin/pip" install -r pilots/nmbrs-ess/requirements.txt
+          cd pilots/nmbrs-ess
+          "$RUNNER_TEMP/nmbrs-venv/bin/python" -m unittest -v
       - name: Credential isolation and authorized gateway (real PostgreSQL/OpenBao)
         run: bash tests/credential-isolation.sh
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

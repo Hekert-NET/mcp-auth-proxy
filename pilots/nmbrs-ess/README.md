@@ -52,6 +52,7 @@ loopback upstream Host) is required before connecting the gateway. Never
 publish the loopback worker, a remote browser debug port, or a shared VNC
 session to the Internet. The disabled gateway manifest has an intentionally
 invalid upstream, tool allowlist and no installed identity-provider client.
+Activation requires an exact verified Keycloak subject UUID (`NMBRS_GATEWAY_SUBJECT`) and the verified private HTTPS `/mcp` endpoint (`NMBRS_WORKER_URL`), configured privately in the deployment. The owner restriction is also enforced in gateway invocation, credential access, account portal and connect wizard.
 Enabling it alone is insufficient and must not be used as a shortcut.
 
 Next acceptance gates: isolated authenticated interactive login/reconnect for

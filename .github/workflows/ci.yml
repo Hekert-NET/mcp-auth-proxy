@@ -9,6 +9,7 @@ on:
       - "stack/**"
       - "config/**"
       - "integrations/**"
+      - "pilots/nmbrs-ess/**"
       - "migrations/**"
       - "tests/**"
       - "Cargo.*"
@@ -35,6 +36,12 @@ jobs:
       - run: cargo +stable test --all-targets
       - run: cargo +stable clippy --all-targets
       - run: node tests/clockify-tools-fixture.mjs
+      - name: Nmbrs private worker synthetic tests (no live portal traffic)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/nmbrs-venv"
+          "$RUNNER_TEMP/nmbrs-venv/bin/pip" install -r pilots/nmbrs-ess/requirements.txt
+          cd pilots/nmbrs-ess
+          "$RUNNER_TEMP/nmbrs-venv/bin/python" -m unittest -v
 
   stack:
     if: "!github.event.pull_request.draft"

@@ -37,6 +37,8 @@ struct Integration {
     challenge: HeaderValue,
     name: String,
     allowed_tools: Option<Vec<String>>,
+    /// A private single-profile integration may be used only by its pinned subject.
+    owner_subject: Option<String>,
     /// Built-in tools on the provider REST API instead of proxying a remote MCP server.
     native: Option<clockify::Endpoints>,
     instructions: String,
@@ -122,6 +124,21 @@ fn identity_endpoint(name: &str, issuer: &Url, bundled: bool, internal_path: &st
     }
 }
 
+fn subject_allowed(owner: Option<&str>, actual: &str) -> bool {
+    owner.is_none_or(|expected| expected == actual)
+}
+
+fn nmbrs_worker_key_valid(value: &str) -> bool {
+    value.len() == 43 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'))
+}
+
+fn private_owner(value: &str) -> Result<String, Error> {
+    if value.len() != 36 || !value.bytes().enumerate().all(|(i,b)| match i {
+        8|13|18|23 => b == b'-', _ => b.is_ascii_hexdigit(),
+    }) { return Err("Nmbrs requires the verified Keycloak subject UUID".into()); }
+    Ok(value.to_owned())
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 48 && id.as_bytes()[0].is_ascii_lowercase()
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -161,7 +178,16 @@ impl Config {
             let resource = public_base.join(&format!("/{id}"))?;
             let metadata = public_base.join(&format!("/.well-known/oauth-protected-resource/{id}"))?;
             let challenge = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{metadata}\""))?;
-            let upstream = checked_https(&manifest.upstream.url)?;
+            let (upstream, owner_subject) = if id == "nmbrs" {
+                // Closed pilot: require an explicitly configured verified worker and owner.
+                let worker = https_url("NMBRS_WORKER_URL")?;
+                if worker.path() != "/mcp" || worker.host_str().is_some_and(|h| h.ends_with(".invalid"))
+                    || api_header.as_str() != "x-nmbrs-worker-key" || manifest.upstream.native.is_some()
+                    || !manifest.integration.allowed_tools.as_ref().is_some_and(|a| !a.is_empty()) {
+                    return Err("Invalid private Nmbrs worker configuration".into());
+                }
+                (worker, Some(private_owner(&required("NMBRS_GATEWAY_SUBJECT")?)?))
+            } else { (checked_https(&manifest.upstream.url)?, None) };
             let native = match manifest.upstream.native.as_deref() {
                 None => None,
                 Some("clockify") => {
@@ -176,6 +202,7 @@ impl Config {
                 resource, challenge, api_header, upstream, native, instructions,
                 scope: format!("{id}:invoke"), credential_scope: format!("{id}:credentials"),
                 name: manifest.integration.name,
+                owner_subject,
                 allowed_tools: manifest.integration.allowed_tools,
             };
             if integrations.insert(id, integration).is_some() { return Err("Duplicate integration".into()); }
@@ -384,6 +411,7 @@ async fn credentials(State(app): State<Arc<App>>, Path(id): Path<String>, reques
         },
         Err(s) => return s.into_response(),
     };
+    if !subject_allowed(i.owner_subject.as_deref(), &sub) { return no_store(StatusCode::FORBIDDEN.into_response()); }
     let issuer = app.cfg.issuer.as_str();
     let result = match *request.method() {
         Method::GET => app.vault.exists(issuer, &sub, &id).await
@@ -400,7 +428,7 @@ async fn credentials(State(app): State<Arc<App>>, Path(id): Path<String>, reques
                 return StatusCode::BAD_REQUEST.into_response();
             };
             let value = Zeroizing::new(input.value);
-            if value.is_empty() || value.len() > 4096 || HeaderValue::from_str(&value).is_err() {
+            if value.is_empty() || value.len() > 4096 || HeaderValue::from_str(&value).is_err() || (id == "nmbrs" && !nmbrs_worker_key_valid(&value)) {
                 return StatusCode::BAD_REQUEST.into_response();
             }
             app.vault.put(issuer, &sub, &id, value.as_bytes()).await
@@ -448,6 +476,7 @@ async fn proxy(State(app): State<Arc<App>>, Path(id): Path<String>, request: Req
         Err(StatusCode::UNAUTHORIZED) => return unauthorized(&i.challenge),
         Err(s) => return s.into_response(),
     };
+    if !subject_allowed(i.owner_subject.as_deref(), &sub) { return no_store(StatusCode::FORBIDDEN.into_response()); }
     if request.headers().contains_key("last-event-id") {
         return (StatusCode::BAD_REQUEST, "Stream resumption is not supported").into_response();
     }
@@ -692,6 +721,18 @@ mod tests {
         assert_eq!(parse_rpc(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write"}}"#,Some(&allowed)).unwrap_err(),StatusCode::FORBIDDEN);
         assert_eq!(parse_rpc(br#"[{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write"}}]"#,Some(&allowed)).unwrap_err(),StatusCode::BAD_REQUEST);
         assert_eq!(parse_rpc(br#"{"jsonrpc":"2.0","method":"tools/call","params":{}}"#,None).unwrap_err(),StatusCode::BAD_REQUEST);
+    }
+    #[test]
+    fn private_integration_requires_exact_verified_subject() {
+        let owner = "99999999-1111-2222-3333-444444444444";
+        assert_eq!(private_owner(owner).unwrap(), owner);
+        assert!(private_owner("kevin@example.invalid").is_err());
+        assert!(private_owner("").is_err());
+        assert!(subject_allowed(None, "other"));
+        assert!(subject_allowed(Some(owner), owner));
+        assert!(!subject_allowed(Some(owner), "other"));
+        assert!(nmbrs_worker_key_valid(&"A".repeat(43)));
+        assert!(!nmbrs_worker_key_valid("example-password"));
     }
     #[test]
     fn validates_integration_configuration() {
