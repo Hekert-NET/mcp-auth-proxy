@@ -35,7 +35,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAK: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          UITSLAG: ${{ github.event.workflow_run.conclusion }}
           PR: ${{ inputs.pr }}
           PROEF: ${{ inputs.proef }}
           ONTWIKKEL: develop
@@ -69,9 +68,13 @@ jobs:
                   f.write(t + "\n\n")
 
 
+          class Klaar(Exception):
+              """Dit voorstel is afgehandeld (of blijft liggen)."""
+
+
           def klaar(t):
               meld(t)
-              sys.exit(0)
+              raise Klaar(t)
 
 
           def wijzigingen(tekst):
@@ -116,14 +119,24 @@ jobs:
 
 
           def hoofd():
+              """Behandelt alle open voorstellen van Dependabot, niet alleen het aanleidende: GitHub laat wachtende runs vallen als er meer zijn."""
               if E.get("PR"):
-                  pr = gh(f"repos/{R}/pulls/{int(E['PR'])}")
+                  nummers = [int(E["PR"])]
               else:
-                  l = gh(f"repos/{R}/pulls?state=open&per_page=100")
-                  l = [p for p in l if p["head"]["ref"] == E["TAK"] and p["head"]["sha"] == E["SHA"]]
-                  if not l:
-                      klaar("Geen open voorstel bij deze versie (inmiddels vernieuwd of gesloten).")
-                  pr = gh(f"repos/{R}/pulls/{l[0]['number']}")
+                  nummers = [p["number"] for p in gh(f"repos/{R}/pulls?state=open&per_page=100&direction=asc") if p["user"]["login"] == "dependabot[bot]"]
+              goed = True
+              for n in nummers:
+                  try:
+                      goed = behandel(gh(f"repos/{R}/pulls/{n}")) and goed
+                  except Klaar:
+                      pass
+                  except RuntimeError as e:  # bijvoorbeeld een botsing: de rest gaat gewoon door
+                      meld(f"#{n} ging mis: {e}")
+                      goed = False
+              sys.exit(0 if goed else 1)
+
+
+          def behandel(pr):
               n, sha, tak = pr["number"], pr["head"]["sha"], pr["head"]["ref"]
               meld(f"### #{n} {pr['title']}")
 
@@ -156,18 +169,22 @@ jobs:
               uitleg = ", ".join(f"{k} ({v})" for k, v in sorted(gevonden.items()))
               meld(f"Urgent: dicht {uitleg}.")
 
-              if E.get("UITSLAG") == "failure":
+              if any(f["filename"].startswith(".github/workflows/") for f in gh(f"repos/{R}/pulls/{n}/files?per_page=100")):
+                  klaar("Wijzigt een workflow: dat mag niet vanzelf.")
+              runs = gh(f"repos/{R}/commits/{sha}/check-runs?per_page=100")["check_runs"]
+              if not any(c["app"]["slug"] == "github-actions" for c in runs) or any(c["status"] != "completed" for c in runs):
+                  klaar("Nog niet alle controles zijn klaar.")
+              if any(c["conclusion"] in ("failure", "timed_out") for c in runs):
                   merk = f"<!-- versie {sha} -->"
                   if PROEF or any(merk in (c["body"] or "") for c in gh(f"repos/{R}/issues/{n}/comments?per_page=100")):
                       klaar("De tests slagen niet; dat is al gemeld.")
                   bericht(n, "tests", lijst, f"Dicht {uitleg}, maar de tests slagen er niet mee. Dit voorstel is niet samengevoegd.\n{merk}")
                   klaar("De tests slagen niet: gemeld, niet samengevoegd.")
-
-              if any(f["filename"].startswith(".github/workflows/") for f in gh(f"repos/{R}/pulls/{n}/files?per_page=100")):
-                  klaar("Wijzigt een workflow: dat mag niet vanzelf.")
-              runs = gh(f"repos/{R}/commits/{sha}/check-runs?per_page=100")["check_runs"]
-              if not runs or any(c["conclusion"] not in ("success", "neutral", "skipped") for c in runs):
+              if any(c["conclusion"] not in ("success", "neutral", "skipped") for c in runs):
                   klaar("Nog niet alle controles zijn geslaagd.")
+
+              if pr.get("mergeable") is False:
+                  klaar(f"Botst met {DEV}: Dependabot werkt het voorstel zelf bij.")
 
               # Alleen door naar test als daar verder niets op wacht: ander werk gaat niet ongevraagd mee.
               boom = {b: gh(f"repos/{R}/branches/{b}")["commit"]["commit"]["tree"]["sha"] for b in (DEV, "test")}
@@ -175,10 +192,12 @@ jobs:
               if PROEF:
                   klaar(f"Proef: zou samenvoegen met {DEV}" + (" en doorzetten naar test." if gelijk else "; niet naar test, want daar wacht ander werk op."))
 
+              # Liep het voorstel niet achter, dan is precies deze inhoud al getest.
+              getest = gh(f"repos/{R}/compare/{DEV}...{sha}")["behind_by"] == 0
               m = gh(f"repos/{R}/pulls/{n}/merge", "PUT", merge_method="merge", sha=sha)["sha"]
               meld(f"Samengevoegd met {DEV}.")
               slot = f"Vanzelf samengevoegd met `{DEV}`: dicht {uitleg}. "
-              ok = not E.get("CONTROLE") or start(E["CONTROLE"], DEV, m)
+              ok = getest or not E.get("CONTROLE") or start(E["CONTROLE"], DEV, m)
               if not ok:
                   stand = "mislukt"
                   slot += f"**Let op:** de controle op `{DEV}` slaagde niet; niet doorgezet naar test."
@@ -197,7 +216,7 @@ jobs:
               slot += " Naar productie blijft jouw keuze."
               bericht(n, stand, lijst, slot)
               meld(slot)
-              sys.exit(0 if ok else 1)
+              return ok
 
 
           if __name__ == "__main__":
