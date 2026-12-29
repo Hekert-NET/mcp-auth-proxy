@@ -1,0 +1,59 @@
+# Elke maandag één gebundeld voorstel per soort; nieuwe versies wachten eerst een week, want een besmet pakket wordt meestal
+# binnen dagen ontdekt. Bij een lek komt er meteen een voorstel.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: develop
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Europe/Amsterdam}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    groups:
+      cargo-klein: {update-types: [minor, patch]}
+      cargo-lekken: {applies-to: security-updates, patterns: ["*"]}
+  - package-ecosystem: npm
+    directory: /portal
+    target-branch: develop
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Europe/Amsterdam}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    groups:
+      npm-klein: {update-types: [minor, patch]}
+      npm-lekken: {applies-to: security-updates, patterns: ["*"]}
+  - package-ecosystem: pip
+    directory: /pilots/nmbrs-ess
+    target-branch: develop
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Europe/Amsterdam}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    groups:
+      pip-klein: {update-types: [minor, patch]}
+      pip-lekken: {applies-to: security-updates, patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /
+    target-branch: develop
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Europe/Amsterdam}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    groups:
+      docker-klein: {update-types: [minor, patch]}
+    ignore:
+      - {dependency-name: "*postgres*", update-types: ["version-update:semver-major"]}  # vraagt een databaseoverstap
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: develop
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Europe/Amsterdam}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    groups:
+      compose-klein: {update-types: [minor, patch]}
+    ignore:
+      - {dependency-name: "*postgres*", update-types: ["version-update:semver-major"]}  # vraagt een databaseoverstap
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Europe/Amsterdam}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 3
+    groups:
+      actions: {patterns: ["*"]}
