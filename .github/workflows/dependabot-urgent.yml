@@ -1,0 +1,204 @@
+name: Dependabot urgent
+
+# Dicht een voorstel van Dependabot een ernstig lek en zijn de tests geslaagd, dan gaat het vanzelf naar develop en test.
+# Nooit naar productie.
+on:
+  workflow_run:
+    workflows: ["PR checks (Develop, no deploy)", "Clockify authorized gateway fixture"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr: {description: "Nummer van het voorstel", required: true}
+      proef: {description: "Alleen melden, niets wijzigen", type: boolean, default: true}
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  checks: read
+
+jobs:
+  urgent:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') && github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    concurrency:
+      group: dependabot-urgent-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Beoordelen en doorzetten
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAK: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          UITSLAG: ${{ github.event.workflow_run.conclusion }}
+          PR: ${{ inputs.pr }}
+          PROEF: ${{ inputs.proef }}
+          ONTWIKKEL: develop
+          CONTROLE: ""
+          NA_TEST: ""
+          PROMOVEREN: ""
+        shell: python3 -I {0}
+        run: |
+          import json, os, re, subprocess, sys, time
+
+          E = os.environ
+          R = E["GITHUB_REPOSITORY"]
+          DEV = E["ONTWIKKEL"]
+          PROEF = E.get("PROEF") == "true"
+          SOORT = {"npm_and_yarn": "npm", "pip": "pip", "uv": "pip", "cargo": "rust", "github_actions": "actions", "maven": "maven", "go_modules": "go"}
+
+
+          def gh(pad, methode="GET", **velden):
+              a = ["gh", "api", "-X", methode, pad]
+              if velden:
+                  a += ["--input", "-"]
+              r = subprocess.run(a, input=json.dumps(velden) if velden else None, capture_output=True, text=True)
+              if r.returncode:
+                  raise RuntimeError(f"{methode} {pad}: {r.stderr.strip()[:300]}")
+              return json.loads(r.stdout) if r.stdout.strip() else None
+
+
+          def meld(t):
+              print(t, flush=True)
+              with open(E.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as f:
+                  f.write(t + "\n\n")
+
+
+          def klaar(t):
+              meld(t)
+              sys.exit(0)
+
+
+          def wijzigingen(tekst):
+              """(pakket, van, naar) uit het commitbericht van Dependabot."""
+              p = r"^(?:Bumps|Updates) (?:\[([^\]]+)\]\([^)]*\)|`([^`]+)`|(\S+)) from (\S+) to (\S+?)\.?\s*$"
+              return sorted({(a or b or c, v, n) for a, b, c, v, n in re.findall(p, tekst, re.M)})
+
+
+          def lekken(soort, pakket, versie):
+              if not re.fullmatch(r"[A-Za-z0-9@/._:+-]+", pakket + versie):
+                  return {}
+              naam = pakket.replace("@", "%40").replace("/", "%2F").replace("+", "%2B")
+              l = gh(f"/advisories?ecosystem={soort}&affects={naam}%40{versie.replace('+', '%2B')}&per_page=100")
+              return {x["ghsa_id"]: x["severity"] for x in l if x["severity"] in ("high", "critical") and not x.get("withdrawn_at")}
+
+
+          def bericht(n, stand, lekken, tekst):
+              """Bericht bij het voorstel. hnetmanager leest het label en de regel onderaan, en mailt de beheerder."""
+              data = json.dumps({"stand": stand, "lekken": lekken}, separators=(",", ":")).replace(">", "\\u003e")
+              gh(f"repos/{R}/issues/{n}/comments", "POST", body=f"{tekst}\n\n<!-- hnet {data} -->")
+              if "urgent" not in {l["name"] for l in gh(f"repos/{R}/labels?per_page=100")}:
+                  gh(f"repos/{R}/labels", "POST", name="urgent", color="b42318", description="Dicht een ernstig lek")
+              gh(f"repos/{R}/issues/{n}/labels", "POST", labels=["urgent"])
+
+
+          def start(workflow, tak, sha=None, **invoer):
+              """Start een workflow en wacht tot hij klaar is."""
+              pad = f"repos/{R}/actions/workflows/{workflow}"
+              oud = {r["id"] for r in gh(f"{pad}/runs?event=workflow_dispatch&per_page=30")["workflow_runs"]}
+              gh(f"{pad}/dispatches", "POST", ref=tak, inputs=invoer)
+              eind = time.time() + 35 * 60
+              while time.time() < eind:
+                  time.sleep(10)
+                  nieuw = [r for r in gh(f"{pad}/runs?event=workflow_dispatch&per_page=30")["workflow_runs"]
+                           if r["id"] not in oud and (not sha or r["head_sha"] == sha)]
+                  if nieuw and nieuw[-1]["status"] == "completed":
+                      r = nieuw[-1]
+                      meld(f"{workflow} op {tak}: {r['conclusion']} ({r['html_url']})")
+                      return r["conclusion"] == "success"
+              meld(f"{workflow} op {tak} was na 35 minuten nog niet klaar")
+              return False
+
+
+          def hoofd():
+              if E.get("PR"):
+                  pr = gh(f"repos/{R}/pulls/{int(E['PR'])}")
+              else:
+                  l = gh(f"repos/{R}/pulls?state=open&per_page=100")
+                  l = [p for p in l if p["head"]["ref"] == E["TAK"] and p["head"]["sha"] == E["SHA"]]
+                  if not l:
+                      klaar("Geen open voorstel bij deze versie (inmiddels vernieuwd of gesloten).")
+                  pr = gh(f"repos/{R}/pulls/{l[0]['number']}")
+              n, sha, tak = pr["number"], pr["head"]["sha"], pr["head"]["ref"]
+              meld(f"### #{n} {pr['title']}")
+
+              # Alleen wat echt en helemaal van Dependabot komt.
+              commits = gh(f"repos/{R}/pulls/{n}/commits?per_page=100")
+              if pr["state"] != "open" or pr["user"]["login"] != "dependabot[bot]" or pr["head"]["repo"]["full_name"] != R or not all(
+                  (c["author"] or {}).get("login") == "dependabot[bot]" and c["commit"]["verification"]["verified"] for c in commits
+              ):
+                  klaar("Niet (alleen) van Dependabot: dit blijft handwerk.")
+
+              # Beveiligingsvoorstellen gaan altijd naar de standaardtak; ze horen op de ontwikkeltak.
+              if pr["base"]["ref"] != DEV:
+                  meld(f"Verplaatst van {pr['base']['ref']} naar {DEV}.")
+                  if not PROEF:
+                      gh(f"repos/{R}/pulls/{n}", "PATCH", base=DEV)
+
+              soort = SOORT.get(tak.split("/")[1])
+              gevonden, lijst = {}, []
+              for pakket, van, naar in wijzigingen("\n".join(c["commit"]["message"] for c in commits)):
+                  weg = {}
+                  if soort:
+                      voor = lekken(soort, pakket, van)
+                      na = lekken(soort, pakket, naar) if voor else {}
+                      weg = {k: v for k, v in voor.items() if k not in na}
+                  print(f"  {pakket} {van} -> {naar}: {weg or 'geen ernstig lek'}")
+                  gevonden.update(weg)
+                  lijst += [{"id": k, "ernst": v, "pakket": pakket, "van": van, "naar": naar} for k, v in sorted(weg.items())]
+              if not gevonden:
+                  klaar("Niet urgent: het voorstel blijft open staan.")
+              uitleg = ", ".join(f"{k} ({v})" for k, v in sorted(gevonden.items()))
+              meld(f"Urgent: dicht {uitleg}.")
+
+              if E.get("UITSLAG") == "failure":
+                  merk = f"<!-- versie {sha} -->"
+                  if PROEF or any(merk in (c["body"] or "") for c in gh(f"repos/{R}/issues/{n}/comments?per_page=100")):
+                      klaar("De tests slagen niet; dat is al gemeld.")
+                  bericht(n, "tests", lijst, f"Dicht {uitleg}, maar de tests slagen er niet mee. Dit voorstel is niet samengevoegd.\n{merk}")
+                  klaar("De tests slagen niet: gemeld, niet samengevoegd.")
+
+              if any(f["filename"].startswith(".github/workflows/") for f in gh(f"repos/{R}/pulls/{n}/files?per_page=100")):
+                  klaar("Wijzigt een workflow: dat mag niet vanzelf.")
+              runs = gh(f"repos/{R}/commits/{sha}/check-runs?per_page=100")["check_runs"]
+              if not runs or any(c["conclusion"] not in ("success", "neutral", "skipped") for c in runs):
+                  klaar("Nog niet alle controles zijn geslaagd.")
+
+              # Alleen door naar test als daar verder niets op wacht: ander werk gaat niet ongevraagd mee.
+              boom = {b: gh(f"repos/{R}/branches/{b}")["commit"]["commit"]["tree"]["sha"] for b in (DEV, "test")}
+              gelijk = boom[DEV] == boom["test"] and gh(f"repos/{R}/compare/{DEV}...test")["ahead_by"] == 0
+              if PROEF:
+                  klaar(f"Proef: zou samenvoegen met {DEV}" + (" en doorzetten naar test." if gelijk else "; niet naar test, want daar wacht ander werk op."))
+
+              m = gh(f"repos/{R}/pulls/{n}/merge", "PUT", merge_method="merge", sha=sha)["sha"]
+              meld(f"Samengevoegd met {DEV}.")
+              slot = f"Vanzelf samengevoegd met `{DEV}`: dicht {uitleg}. "
+              ok = not E.get("CONTROLE") or start(E["CONTROLE"], DEV, m)
+              if not ok:
+                  stand = "mislukt"
+                  slot += f"**Let op:** de controle op `{DEV}` slaagde niet; niet doorgezet naar test."
+              elif not gelijk:
+                  stand = "ontwikkel"
+                  slot += f"Niet doorgezet naar `test`: op `{DEV}` staat nog ander werk dat daar nog niet is."
+              elif E.get("PROMOVEREN"):
+                  ok = start(E["PROMOVEREN"], gh(f"repos/{R}")["default_branch"], target="test")
+                  stand = "test" if ok else "mislukt"
+                  slot += "Doorgezet naar test." if ok else "**Let op:** doorzetten naar test mislukte."
+              else:
+                  gh(f"repos/{R}/git/refs/heads/test", "PATCH", sha=m, force=False)
+                  ok = not E.get("NA_TEST") or start(E["NA_TEST"], "test", m)
+                  stand = "test" if ok else "mislukt"
+                  slot += "Doorgezet naar `test`." if ok else "**Let op:** staat op `test`, maar de tests daar slaagden niet."
+              slot += " Naar productie blijft jouw keuze."
+              bericht(n, stand, lijst, slot)
+              meld(slot)
+              sys.exit(0 if ok else 1)
+
+
+          if __name__ == "__main__":
+              hoofd()
