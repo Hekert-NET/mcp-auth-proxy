@@ -1,0 +1,225 @@
+name: Uitrollen
+run-name: Uitrollen ${{ inputs.tag }} naar ${{ inputs.environment }}
+
+# hnet start deze workflow met een versie (v1.2.3, productie) of een volledige commit (test).
+# Test: bouwt de images, zet ze op de testserver en bewaart ze als release candidate (vX.Y.Z-rc.N) in deze repo.
+# Productie: bouwt nooit, maar krijgt precies de images die op de testserver stonden.
+# Dit bestand is in elke repo gelijk; alleen het blok "Deze app" verschilt. Serverpaden en wachtwoorden staan hier niet.
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {type: string, required: true, description: "Versie (v1.2.3) of volledige commit; hnet vult dit in"}
+      environment: {type: string, required: true, description: "GitHub-omgeving; hnet vult dit in"}
+      runner: {type: string, required: true, description: "Runner-label; hnet vult dit in"}
+
+env:
+  # Deze app
+  COMPOSE: compose.yaml
+  TAGVAR: MCP_TAG # versievariabele in het compose-bestand
+  DIENSTEN: "" # wat er gebouwd wordt; leeg = alles
+  BUNDEL: "" # andere bestanden die mee moeten naar de server
+  VERSIE_ENV: "" # variabele waarin de app zijn versie leest
+  # Overal gelijk
+  VERSIE: ${{ inputs.tag }}
+  OMGEVING: ${{ inputs.environment }}
+
+permissions:
+  contents: write # releases
+  checks: read
+  pull-requests: read
+
+concurrency:
+  group: uitrollen-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  uitrollen:
+    runs-on: [self-hosted, "${{ inputs.runner }}"]
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    steps:
+      - name: Versie controleren
+        run: |
+          grep -Eqx '[0-9a-f]{40}|v[0-9]+\.[0-9]+\.[0-9]+' <<<"$VERSIE" || { echo "::error::Geef een versie (v1.2.3) of een volledige commit."; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      # GitHub kan branches in een privérepo op het gratis abonnement niet afschermen; daarom bewaakt de uitrol dit zelf.
+      - name: Productie alleen van main, test alleen van test of main
+        run: |
+          set -euo pipefail
+          case "$OMGEVING" in
+            *-Prod) branches="main"; grep -q '^v' <<<"$VERSIE" || { echo "::error::Naar productie gaat alleen een versie (v1.2.3)."; exit 1; } ;;
+            *-Test) branches="test main" ;;
+            *) echo "::error::Onbekende omgeving."; exit 1 ;;
+          esac
+          for b in $branches; do
+            git merge-base --is-ancestor HEAD "origin/$b" && { echo "Staat op $b."; exit 0; }
+          done
+          echo "::error::Deze commit staat niet op: $branches."; exit 1
+
+      # De beginversie (v1.0.0) draaide al in productie toen deze werkwijze begon; daarvan hangen de images aan de release zelf.
+      - name: Zijn deze images al eens gebouwd?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inhoud=$(git rev-parse 'HEAD^{tree}')
+          bron=""; begin=""
+          for t in $(git tag -l 'v*' | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' | sort -rV); do
+            [ "$(git rev-parse "$t^{tree}")" = "$inhoud" ] || continue
+            if gh release view "$t" --json assets -q '.assets[].name' | grep -qx images.tar.gz; then
+              bron=$t; [[ "$t" == *-rc.* ]] || begin=1; break
+            fi
+          done
+          { echo "INHOUD=$inhoud"; echo "BRON=$bron"; echo "BEGIN=$begin"; } >> "$GITHUB_ENV"
+          [ -n "$bron" ] || [[ "$OMGEVING" == *-Test ]] || { echo "::error::Deze versie heeft nog niet op de testserver gestaan. Rol hem daar eerst uit."; exit 1; }
+          echo "Images: ${bron:-worden nu gebouwd}"
+
+      - name: Alleen als de tests zijn geslaagd
+        if: env.BEGIN == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inhoud=$(git rev-parse "HEAD^{tree}")
+          for c in $(git log -40 --format='%H %T' HEAD | awk -v t="$inhoud" '$2==t{print $1}' | head -8); do
+            if curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/commits/$c/check-runs?check_name=tests&filter=all&per_page=100" |
+              grep -Eq '"conclusion": *"success"'; then
+              echo "Getest als ${c:0:7}."
+              exit 0
+            fi
+          done
+          echo "::error::De tests van deze versie zijn niet geslaagd of nog bezig."
+          exit 1
+
+      - name: Productie alleen via een pull request
+        if: endsWith(inputs.environment, '-Prod') && env.BEGIN == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$(git rev-parse HEAD)/pulls" -q '.[]|select(.merged_at and .base.ref=="main")|.number' | grep -q . ||
+            { echo "::error::Deze commit kwam niet via een pull request op main."; exit 1; }
+
+      - name: Images ophalen, of bouwen voor test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf dl; mkdir dl
+          if [ -n "$BRON" ]; then
+            gh release download "$BRON" -D dl -p 'images.tar.gz*'
+            (cd dl && sha256sum -c images.tar.gz.sha256)
+            images=$(docker load < dl/images.tar.gz | sed -n 's/^Loaded image: //p' | sort -u)
+            echo "Images uit $BRON" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            # Compose wil de verplichte variabelen zien; de echte .env staat op de server en wordt door hnet beheerd.
+            # Wie env_file: .env gebruikt, heeft hier ook een leeg bestand nodig.
+            { grep -oE '\$\{[A-Z0-9_]+:?\?' "$COMPOSE" | sort -u | sed -E 's/^\$\{//; s/:?\?$/=alleen-om-te-bouwen/' || true; echo "$TAGVAR=inhoud-$INHOUD"; } > build.env
+            [ -e .env ] || touch .env
+            c="docker compose -f $COMPOSE --env-file build.env"
+            # shellcheck disable=SC2086 # een dienst per woord
+            $c build $DIENSTEN
+            images=$($c config --images | grep ":inhoud-$INHOUD\$" | sort -u)
+            [ -n "$images" ] || { echo "::error::Geen image met de versie uit $TAGVAR."; exit 1; }
+            # shellcheck disable=SC2086 # een image per woord
+            docker save $images | gzip > dl/images.tar.gz
+            (cd dl && sha256sum images.tar.gz > images.tar.gz.sha256)
+          fi
+          # Alleen het versienummer verschilt; alle lagen blijven gelijk.
+          namen=""
+          for i in $images; do
+            n="${i%:*}:$VERSIE"
+            { echo "FROM $i"; echo "LABEL org.opencontainers.image.version=$VERSIE"; [ -z "$VERSIE_ENV" ] || echo "ENV $VERSIE_ENV=$VERSIE"; } | docker build -q -t "$n" - >/dev/null
+            l=$(docker image inspect "$n" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
+            [ "$l" = "$VERSIE" ] || { echo "::error::$n heeft label $l"; exit 1; }
+            namen="$namen $n"
+          done
+          echo "Naar de server:$namen"
+          # shellcheck disable=SC2086 # een image of bestand per woord
+          docker save $namen | gzip -1 > images.tar.gz
+          # shellcheck disable=SC2086
+          tar -czf bundle.tar.gz "$COMPOSE" $BUNDEL
+          tar -cf upload.tar images.tar.gz bundle.tar.gz
+
+      - name: WireGuard naar de server
+        env:
+          WG_CONFIG: ${{ secrets.DEPLOY_WG_CONFIG }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+          command -v wg-quick >/dev/null || { $SUDO apt-get update -qq; $SUDO apt-get install -y -qq wireguard-tools >/dev/null; }
+          printf '%s\n' "$WG_CONFIG" | $SUDO install -m 600 /dev/stdin /etc/wireguard/hnet-deploy.conf
+          $SUDO wg-quick up hnet-deploy
+          for _ in 1 2 3 4 5; do ping -c1 -W2 "$DEPLOY_HOST" >/dev/null && break; sleep 2; done
+          ping -c2 -W3 "$DEPLOY_HOST"
+
+      - name: SSH instellen
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy)
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host server
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            IdentityFile ~/.ssh/deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 15
+          CFG
+
+      - name: Uitrollen
+        run: |
+          # shellcheck disable=SC2029 # de versie hoort hier ingevuld te worden
+          ssh server "deploy $VERSIE" < upload.tar
+
+      - name: Controleren
+        run: |
+          set -euo pipefail
+          uit=$(ssh server status); echo "$uit"
+          grep -qx "versie: $VERSIE" <<<"$uit"
+          grep -qx "status: healthy" <<<"$uit"
+
+      # Label minor of major op een pull request naar test bepaalt het nummer; zonder label gaat het laatste cijfer omhoog.
+      - name: Release candidate vastleggen
+        if: endsWith(inputs.environment, '-Test') && env.BRON == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          laatste=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          if [ -z "$laatste" ]; then
+            v=v1.0.0
+          else
+            sinds=$(git log -1 --format=%cI "$laatste")
+            labels=$(gh pr list --base test --state merged --limit 50 --json mergedAt,labels -q ".[]|select((.mergedAt|fromdate) > (\"$(date -u -d "$sinds" +%FT%TZ)\"|fromdate))|.labels[].name")
+            IFS=. read -r groot midden klein <<<"${laatste#v}"
+            if grep -qx major <<<"$labels"; then v="v$((groot + 1)).0.0"
+            elif grep -qx minor <<<"$labels"; then v="v$groot.$((midden + 1)).0"
+            else v="v$groot.$midden.$((klein + 1))"; fi
+          fi
+          rc="$v-rc.$(($(git tag -l "$v-rc.*" | wc -l) + 1))"
+          gh release create "$rc" --prerelease --target "$VERSIE" --title "$rc" \
+            --notes "Getest en uitgerold op de testserver ($OMGEVING). De images hangen hieronder; productie krijgt precies deze." dl/images.tar.gz dl/images.tar.gz.sha256
+          echo "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Opruimen
+        if: always()
+        run: |
+          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+          $SUDO wg-quick down hnet-deploy 2>/dev/null || true
+          $SUDO rm -f /etc/wireguard/hnet-deploy.conf
+          rm -rf dl
+          rm -f ~/.ssh/deploy images.tar.gz bundle.tar.gz upload.tar build.env

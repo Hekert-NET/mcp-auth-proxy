@@ -1,0 +1,40 @@
+name: Versie maken
+
+# Een pull request van test naar main maakt van de release candidate een versie: v1.2.3-rc.2 wordt v1.2.3.
+# Dit rolt niets uit. De versie staat daarna klaar in hnet; daar kies je hem en start je de uitrol.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: versie
+
+jobs:
+  versie:
+    runs-on: [self-hosted, hnet-local]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {fetch-depth: 0}
+      - name: Release candidate wordt versie
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inhoud=$(git rev-parse 'HEAD^{tree}')
+          rc=""
+          for t in $(git tag -l 'v*-rc.*' | sort -rV); do
+            [ "$(git rev-parse "$t^{tree}")" = "$inhoud" ] && { rc=$t; break; }
+          done
+          [ -n "$rc" ] || { echo "::error::Deze inhoud heeft nog niet op de testserver gestaan; er is geen release candidate."; exit 1; }
+          v=${rc%-rc.*}
+          if git rev-parse -q --verify "refs/tags/$v" >/dev/null; then
+            [ "$(git rev-parse "$v^{tree}")" = "$inhoud" ] || { echo "::error::$v bestaat al met andere inhoud."; exit 1; }
+            echo "$v bestaat al."; exit 0
+          fi
+          gh release create "$v" --target "$GITHUB_SHA" --title "$v" --generate-notes --notes "Uit $rc: dezelfde image als op de testserver."
+          echo "$v staat klaar in hnet." | tee -a "$GITHUB_STEP_SUMMARY"
