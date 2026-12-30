@@ -16,6 +16,7 @@ updates:
     cooldown: {default-days: 7}
     open-pull-requests-limit: 3
     groups:
+      react: {patterns: [react, react-dom, "@types/react", "@types/react-dom"]}  # moeten dezelfde versie hebben
       npm-klein: {update-types: [minor, patch]}
       npm-lekken: {applies-to: security-updates, patterns: ["*"]}
   - package-ecosystem: pip
