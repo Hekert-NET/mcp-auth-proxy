@@ -807,7 +807,7 @@ async fn attach_receipt(c: &Clockify<'_>, a: &Args<'_>) -> R<Value> {
     // Re-check just before writing: no change between the first read and the PUT.
     if find().await?.map(|r| version(&r)) != Some(want) { return fail("De expense veranderde tijdens de controle; lees haar opnieuw."); }
     let size = pdf.bytes.len();
-    let digest = format!("{:x}", Sha256::digest(&pdf.bytes));
+    let digest = sha256_hex(&pdf.bytes);
     let result = c.call(Method::PUT, &format!("expenses/{id}"), &[], Body::Upload(fields, pdf.name.clone(), pdf.bytes.clone())).await
         .map_err(|f| Fault::new(format!("Bijlage niet bevestigd: {} Controleer de expense in Clockify; niet blind herhalen.", f.message)))?
         .unwrap_or(Value::Null);
@@ -832,7 +832,7 @@ async fn attach_receipt(c: &Clockify<'_>, a: &Args<'_>) -> R<Value> {
     }
     // Open the stored receipt again to show it is a readable PDF.
     let (opens, identical) = match c.download(&format!("expenses/{id}/files/{}", ident(&file)?), MAX_PDF + 1024 * 1024).await {
-        Ok(b) => (check_pdf(&b).is_ok(), format!("{:x}", Sha256::digest(&b)) == digest),
+        Ok(b) => (check_pdf(&b).is_ok(), sha256_hex(&b) == digest),
         Err(_) => (false, false),
     };
     let mut out = json!({"id": id, "datum": day, "heeft_bijlage": true, "bijlage_id": file, "bestandsnaam": pdf.name,

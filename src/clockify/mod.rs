@@ -362,6 +362,9 @@ pub fn period(start: &str, end: &str) -> R<(DateTime<Tz>, DateTime<Tz>)> {
 // ---- helpers ------------------------------------------------------------------------
 
 /// Stable version over the full provider row (keys sorted recursively).
+/// Lowercase hex SHA-256; sha2 0.11 no longer implements LowerHex on its output.
+pub fn sha256_hex(data: &[u8]) -> String { Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect() }
+
 pub fn version(row: &Value) -> String {
     fn canonical(v: &Value) -> Value {
         match v {
@@ -374,7 +377,7 @@ pub fn version(row: &Value) -> String {
     let mut keys: Vec<(String, Value)> = Vec::new();
     if let Value::Object(o) = canonical(row) { keys = o.into_iter().collect(); keys.sort_by(|a, b| a.0.cmp(&b.0)); }
     let text = serde_json::to_string(&keys).unwrap_or_default();
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    sha256_hex(text.as_bytes())
 }
 pub fn valid_version(v: &str) -> bool { v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 
@@ -825,5 +828,17 @@ mod tests {
         assert!(f.message.contains("project") && f.message.contains("kilometers/bedrag"));
         assert!(!f.message.contains("secret"));
         assert_eq!(f.status, Some(400));
+    }
+}
+
+#[cfg(test)]
+mod sha256_hex_tests {
+    use super::sha256_hex;
+
+    // Known SHA-256 vectors (FIPS 180-2): the output must stay lowercase hex, as before the sha2 0.11 upgrade.
+    #[test]
+    fn known_vectors() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }
