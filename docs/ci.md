@@ -11,6 +11,6 @@ Every change goes through a pull request: own branch → `develop` → `test` �
 | Release | Manual, through HNetManager | `uitrollen.yml`. The test environment builds the images, delivers them to the test server and stores them as release candidate `vX.Y.Z-rc.N`. Production delivers exactly those images, never a new build. |
 | Credential isolation | PR to `develop` | `clockify-fixture.yml`: real disposable tests on GitHub-hosted runners. |
 
-- Pull requests from forks never run on the self-hosted runner: every job that runs on `pull_request` checks `github.event.pull_request.head.repo.full_name == github.repository`.
+- This repository is public, so every job uses a GitHub-hosted runner; our own runners do not serve public repositories. Pull requests from forks do not start the checks: every job that runs on `pull_request` checks `github.event.pull_request.head.repo.full_name == github.repository`.
 - Dependabot pull requests run the tests on `develop`; `dependabot-urgent.yml` merges a serious security fix into `develop` and, when `develop` contains nothing else, into `test`.
 - Browser tests exercise the real portal, Keycloak and browser Origin. Real Clockify and real ChatGPT remain a live test after deploy.
