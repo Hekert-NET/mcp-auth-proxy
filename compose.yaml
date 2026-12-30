@@ -27,7 +27,7 @@ services:
     restart: "no"
 
   openbao:
-    image: ghcr.io/openbao/openbao:2.4.4@sha256:01bdba095690b1fe7cc1ec956ca422cfe01fd9a994ea28d9a6a2f84886dc9569
+    image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
     user: "100:1000"
     entrypoint: ["bao"]
     command: ["server", "-config=/bootstrap/server.hcl"]
@@ -61,7 +61,7 @@ services:
     mem_limit: 96m
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
+    image: quay.io/keycloak/keycloak:26.8.4-2
     entrypoint: ["/bin/bash", "-ec"]
     command:
       - |
