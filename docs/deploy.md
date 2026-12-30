@@ -16,6 +16,8 @@ A server runs compose.yaml only, without its own PostgreSQL. Set in the app's se
 
 - `DATABASE_SERVER`: host:port of the PostgreSQL server. Reach it over a private or encrypted network only: the connection itself does not use TLS.
 - `GATEWAY_DATABASE`: name of the gateway database (default `gateway`).
+- `GATEWAY_DATABASE_USER`: its role (default `gateway`).
+- `KEYCLOAK_DATABASE`: name of the Keycloak database (default `keycloak`); its role is `KEYCLOAK_DATABASE_USER`, by default the same name.
 - `GATEWAY_DATABASE_PASSWORD` and `KEYCLOAK_DATABASE_PASSWORD`: passwords of the roles `gateway` and `keycloak`. Required: setup stops without them. To change one, change it on the database server and here; saving restarts the app.
 
 Two databases are needed: `keycloak`, owned by the role `keycloak`, and the gateway database with migrations/001_credentials.sql. The role `gateway` must not own that schema: grant it only SELECT, INSERT, UPDATE and DELETE on `credentials`. OpenBao keys stay in their own volumes: back these up together with the databases.
