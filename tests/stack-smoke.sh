@@ -50,6 +50,9 @@ setup_run -e GATEWAY_DATABASE_PASSWORD='a@b:c/d%e' -e KEYCLOAK_DATABASE_PASSWORD
   /bin/bash /app/stack/setup.sh
   grep -Fqx "postgresql://gateway:a%40b%3Ac%2Fd%25e@db.test:5432/gateway?sslmode=disable" /bootstrap/gateway/database_url
   grep -Fqx "k\$\"x" /bootstrap/keycloak/db_password'
+setup_run -e GATEWAY_DATABASE_PASSWORD=x -e KEYCLOAK_DATABASE_PASSWORD=x -e GATEWAY_DATABASE=gw_test -e GATEWAY_DATABASE_USER=gw_role --entrypoint /bin/bash "mcp-auth-proxy:$MCP_TAG" -ec '
+  /bin/bash /app/stack/setup.sh
+  grep -Fqx "postgresql://gw_role:x@db.test:5432/gw_test?sslmode=disable" /bootstrap/gateway/database_url'
 if [[ "${PORTAL_BROWSER_TEST:-0}" == 1 ]]; then
   # The browser test reads the account mail from a fake mail API on this host.
   export COMPOSE_FILE=compose.yaml:compose.override.yaml:tests/compose.mail.yaml

@@ -5,8 +5,10 @@ base="${PUBLIC_BASE_URL%/}"
 [[ "$base" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || { echo "Invalid public HTTPS URL"; exit 1; }
 server="${DATABASE_SERVER:-postgres:5432}"
 database="${GATEWAY_DATABASE:-gateway}"
+database_user="${GATEWAY_DATABASE_USER:-gateway}"
 [[ "$server" =~ ^[a-zA-Z0-9.-]+:[0-9]+$ ]] || { echo "Invalid DATABASE_SERVER, expected host:port"; exit 1; }
 [[ "$database" =~ ^[a-z][a-z0-9_]*$ ]] || { echo "Invalid GATEWAY_DATABASE"; exit 1; }
+[[ "$database_user" =~ ^[a-z][a-z0-9_]*$ ]] || { echo "Invalid GATEWAY_DATABASE_USER"; exit 1; }
 for d in pg gateway keycloak import theme bao bao-data recovery; do mkdir -p "/bootstrap/$d"; done
 # Generate once; never replace a generated secret or encryption key on redeploy.
 make_secret() {
@@ -37,7 +39,7 @@ make_secret /bootstrap/gateway/introspection_secret
 make_secret /bootstrap/gateway/portal_secret
 make_secret /bootstrap/keycloak/mcp_client_secret
 install -m 0444 /bootstrap/pg/keycloak_password /bootstrap/keycloak/db_password
-printf 'postgresql://gateway:%s@%s/%s?sslmode=disable\n' "$(jq -rR @uri /bootstrap/pg/gateway_password)" "$server" "$database" > /bootstrap/gateway/database_url
+printf 'postgresql://%s:%s@%s/%s?sslmode=disable\n' "$database_user" "$(jq -rR @uri /bootstrap/pg/gateway_password)" "$server" "$database" > /bootstrap/gateway/database_url
 install -m 0555 /app/stack/postgres-init.sh /bootstrap/pg/10-gateway.sh
 install -m 0444 /app/migrations/001_credentials.sql /bootstrap/pg/schema.sql
 # schema.sql must not run as an independent init script; move it outside the init directory's SQL glob.
