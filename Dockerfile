@@ -4,7 +4,7 @@ RUN mkdir -p /out && unset XCADDY_SETCAP && \
     --with github.com/mholt/caddy-ratelimit@5625512f24f6f59d6f64fb3aafe5eecff0b286db && \
     test -z "$(getcap /out/caddy)"
 
-FROM node:22-bookworm-slim AS portal-build
+FROM node:26-bookworm-slim AS portal-build
 WORKDIR /portal
 COPY portal/package.json portal/build.mjs ./
 RUN npm install --no-audit --no-fund
