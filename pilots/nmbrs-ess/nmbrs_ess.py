@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urljoin
 from pypdf import PdfReader
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from playwright.async_api import async_playwright, Error as BrowserError
 
@@ -147,10 +147,10 @@ async def read_verified_page(page, c: dict, name: str, document: str | None = No
             'toelichting': 'Alleen zichtbare rijen op deze geverifieerde pagina; paginering, filters en historie zijn niet bewezen.'}
 
 
-def build_mcp(profile: Path, config_path: Path) -> FastMCP:
-    app = FastMCP('Nmbrs ESS (local read-only)', instructions='Alleen eigen zichtbare gegevens. Geen mutaties of aanvragen indienen. Een leeg resultaat is geen bewijs dat er geen verlof bestaat.')
+def build_mcp(profile: Path, config_path: Path) -> MCPServer:
+    app = MCPServer('Nmbrs ESS (local read-only)', instructions='Alleen eigen zichtbare gegevens. Geen mutaties of aanvragen indienen. Een leeg resultaat is geen bewijs dat er geen verlof bestaat.')
     lock = asyncio.Lock()
-    annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+    annotations = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 
     async def read(name: str, document: str | None = None) -> dict:
         try:

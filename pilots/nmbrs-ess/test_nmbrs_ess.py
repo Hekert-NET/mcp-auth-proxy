@@ -34,7 +34,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         app = build_mcp(Path('/unused/profile'), Path('/unused/config'))
         tools = await app.list_tools()
         self.assertEqual(len(tools), 6)
-        self.assertTrue(all(t.annotations.readOnlyHint and not t.annotations.destructiveHint for t in tools))
+        self.assertTrue(all(t.annotations.read_only_hint and not t.annotations.destructive_hint for t in tools))
         self.assertNotIn('nmbrs_verlof_aanvragen', [t.name for t in tools])
 
     async def test_mock_reads_own_visible_rows(self):
