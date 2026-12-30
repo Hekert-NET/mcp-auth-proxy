@@ -4,7 +4,7 @@ name: Dependabot urgent
 # Nooit naar productie.
 on:
   workflow_run:
-    workflows: ["PR checks (Develop, no deploy)", "Clockify authorized gateway fixture"]
+    workflows: [Controleren, "Clockify authorized gateway fixture"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -188,7 +188,7 @@ jobs:
 
               # Alleen door naar test als daar verder niets op wacht: ander werk gaat niet ongevraagd mee.
               boom = {b: gh(f"repos/{R}/branches/{b}")["commit"]["commit"]["tree"]["sha"] for b in (DEV, "test")}
-              gelijk = boom[DEV] == boom["test"] and gh(f"repos/{R}/compare/{DEV}...test")["ahead_by"] == 0
+              gelijk = boom[DEV] == boom["test"]
               if PROEF:
                   klaar(f"Proef: zou samenvoegen met {DEV}" + (" en doorzetten naar test." if gelijk else "; niet naar test, want daar wacht ander werk op."))
 
@@ -209,7 +209,7 @@ jobs:
                   stand = "test" if ok else "mislukt"
                   slot += "Doorgezet naar test." if ok else "**Let op:** doorzetten naar test mislukte."
               else:
-                  gh(f"repos/{R}/git/refs/heads/test", "PATCH", sha=m, force=False)
+                  m = gh(f"repos/{R}/merges", "POST", base="test", head=m, commit_message=f"Beveiligingsupdate #{n} naar test")["sha"]
                   ok = not E.get("NA_TEST") or start(E["NA_TEST"], "test", m)
                   stand = "test" if ok else "mislukt"
                   slot += "Doorgezet naar `test`." if ok else "**Let op:** staat op `test`, maar de tests daar slaagden niet."

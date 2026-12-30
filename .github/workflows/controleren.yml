@@ -1,0 +1,102 @@
+name: Controleren
+
+# Elk werk gaat via een pull request. Naar develop: geen tests (alleen bij Dependabot). Naar test: alle tests.
+# Naar main: niets opnieuw, alleen de controle dat dit precies de geteste versie is.
+on:
+  pull_request:
+    branches: [develop, test, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: controleren-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  geteste-versie:
+    # Alleen eigen branches, geen forks.
+    if: github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {fetch-depth: 0}
+      - name: Komt van test
+        env:
+          BRON: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          [ "$BRON" = test ] || { echo "::error::Naar main kan alleen vanaf test, niet vanaf $BRON."; exit 1; }
+          [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'origin/test^{tree}')" ] ||
+            { echo "::error::Op main staat iets dat niet op test staat. Voeg main eerst samen met develop."; exit 1; }
+      - name: Is getest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inhoud=$(git rev-parse "HEAD^{tree}")
+          for c in $(git log -40 --format='%H %T' HEAD | awk -v t="$inhoud" '$2==t{print $1}' | head -8); do
+            if curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/commits/$c/check-runs?check_name=tests&filter=all&per_page=100" |
+              grep -Eq '"conclusion": *"success"'; then
+              echo "Getest als ${c:0:7}."
+              exit 0
+            fi
+          done
+          echo "::error::De tests van deze versie zijn niet geslaagd of nog bezig."
+          exit 1
+  rust:
+    # Alleen eigen branches, geen forks.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft &&
+      (github.base_ref == 'test' || (github.base_ref == 'develop' && github.event.pull_request.user.login == 'dependabot[bot]')))
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test --all-targets
+      - run: cargo +stable clippy --all-targets
+      - run: node tests/clockify-tools-fixture.mjs
+
+  stack:
+    # Alleen eigen branches, geen forks.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft &&
+      (github.base_ref == 'test' || (github.base_ref == 'develop' && github.event.pull_request.user.login == 'dependabot[bot]')))
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The only build of a pull request. Caddy and the Rust dependencies come from the cache.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          provenance: false
+          tags: gateway-check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Compose, Clockify OAuth, existing-realm and browser tests
+        run: CLOCKIFY_AUTOMATIC_CONNECT_TEST=1 PORTAL_BROWSER_TEST=1 bash tests/stack-smoke.sh
+
+  tests:
+    needs: [rust, stack]
+    # Alleen eigen branches, geen forks.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft &&
+      (github.base_ref == 'test' || (github.base_ref == 'develop' && github.event.pull_request.user.login == 'dependabot[bot]')))
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
+    steps:
+      - run: echo Alles geslaagd
