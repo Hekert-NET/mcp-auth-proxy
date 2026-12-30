@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   uitrollen:
-    runs-on: [self-hosted, "${{ inputs.runner }}"]
+    runs-on: "${{ inputs.runner }}" # openbare repo: DEPLOY_RUNNER is ubuntu-24.04, nooit een eigen runner
     environment: ${{ inputs.environment }}
     timeout-minutes: 60
     steps:
@@ -157,7 +157,7 @@ jobs:
           printf '%s\n' "$WG_CONFIG" | $SUDO install -m 600 /dev/stdin /etc/wireguard/hnet-deploy.conf
           $SUDO wg-quick up hnet-deploy
           for _ in 1 2 3 4 5; do ping -c1 -W2 "$DEPLOY_HOST" >/dev/null && break; sleep 2; done
-          ping -c2 -W3 "$DEPLOY_HOST"
+          ping -c2 -W3 "$DEPLOY_HOST" >/dev/null # openbare log: geen adressen
 
       - name: SSH instellen
         env:

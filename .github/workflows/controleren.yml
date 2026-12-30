@@ -17,9 +17,9 @@ concurrency:
 
 jobs:
   geteste-versie:
-    # Alleen eigen branches: pull requests van forks krijgen geen self-hosted runner.
+    # Alleen eigen branches, geen forks.
     if: github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, hnet-local]
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -49,12 +49,12 @@ jobs:
           echo "::error::De tests van deze versie zijn niet geslaagd of nog bezig."
           exit 1
   rust:
-    # Alleen eigen branches: pull requests van forks krijgen geen self-hosted runner.
+    # Alleen eigen branches, geen forks.
     if: >-
       github.event_name == 'workflow_dispatch' || (
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft &&
       (github.base_ref == 'test' || (github.base_ref == 'develop' && github.event.pull_request.user.login == 'dependabot[bot]')))
-    runs-on: [self-hosted, hnet-local]
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -66,12 +66,12 @@ jobs:
       - run: node tests/clockify-tools-fixture.mjs
 
   stack:
-    # Alleen eigen branches: pull requests van forks krijgen geen self-hosted runner.
+    # Alleen eigen branches, geen forks.
     if: >-
       github.event_name == 'workflow_dispatch' || (
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft &&
       (github.base_ref == 'test' || (github.base_ref == 'develop' && github.event.pull_request.user.login == 'dependabot[bot]')))
-    runs-on: [self-hosted, hnet-local]
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -92,11 +92,11 @@ jobs:
 
   tests:
     needs: [rust, stack]
-    # Alleen eigen branches: pull requests van forks krijgen geen self-hosted runner.
+    # Alleen eigen branches, geen forks.
     if: >-
       github.event_name == 'workflow_dispatch' || (
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft &&
       (github.base_ref == 'test' || (github.base_ref == 'develop' && github.event.pull_request.user.login == 'dependabot[bot]')))
-    runs-on: [self-hosted, hnet-local]
+    runs-on: ubuntu-24.04 # openbare repo: nooit op eigen runners
     steps:
       - run: echo Alles geslaagd
